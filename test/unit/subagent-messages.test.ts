@@ -201,7 +201,7 @@ describe("subagent messages in the main chat", () => {
 			"     Run: run-1",
 			"     Agent: worker",
 			"     Child index: 0",
-			"     Should I drop the old users.email index first?",
+			"     Should I drop the old `users.email` index first?",
 			"     Reply with: subagent({ action: \"reply\", replyTo: \"request-1\", message: \"...\" })",
 		]);
 	});

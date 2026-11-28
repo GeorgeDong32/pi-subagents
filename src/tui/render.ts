@@ -3051,6 +3051,9 @@ interface AsyncFrameProjectInput {
 	expanded: boolean;
 	frame?: number;
 	projectionFor: WorkflowWidgetProjectionLookup;
+	/** Mirrors buildWidgetLinesWithProjection: expanded rows show a whole task only while exactly one
+	 *  child runs in the whole widget. */
+	fullTask: boolean;
 }
 
 function asyncCountsOf(jobs: AsyncJobState[]): PresentationAsyncCounts {
@@ -3079,14 +3082,14 @@ function asyncJobSection(job: AsyncJobState, rowKey: string, input: AsyncFramePr
 	const rows: PresentationAsyncJobSection["rows"] = compactWorkflow
 		? asyncDetailRows(compactWorkflowWidgetBodyLines(job, input.theme, input.frame, projection), false)
 		: input.roots.length === 1 && !projection.children?.length
-			? asyncDetailRows(foregroundStyleWidgetDetails(job, input.theme, input.expanded, input.width, input.frame, projection), true)
+			? asyncDetailRows(foregroundStyleWidgetDetails(job, input.theme, input.expanded, input.width, input.frame, projection, input.fullTask), true)
 			: asyncDetailRows([
 				`  ${input.theme.fg("dim", `⎿  ${widgetActivity(job)}`)}`,
 				...widgetLaneDetailLines(job, input.theme, projection),
-				...workflowChecklistWidgetLines(widgetChecklistWithoutMaterializedChildren(projection), input.theme, "  ", input.expanded, input.frame, { includeItemErrors: !input.expanded || !job.steps?.length }),
-				...widgetParallelAgentDetails(job, input.theme, input.expanded, input.width, input.frame),
+				...workflowChecklistWidgetLines(widgetChecklistWithoutMaterializedChildren(projection), input.theme, "  ", input.expanded, input.frame, { includeItemErrors: !input.expanded || !job.steps?.length, liveWidget: true }),
+				...widgetParallelAgentDetails(job, input.theme, input.expanded, input.width, input.frame, input.fullTask),
 			], true);
-	const childrenLines = materializedWidgetChildLines(job, input.theme, input.width, input.expanded, input.frame, input.projectionFor);
+	const childrenLines = materializedWidgetChildLines(job, input.theme, input.width, input.expanded, input.frame, input.projectionFor, input.fullTask);
 	return {
 		rowKey,
 		header: {
@@ -3111,7 +3114,7 @@ function asyncJobSection(job: AsyncJobState, rowKey: string, input: AsyncFramePr
 }
 
 /** Project the async widget's current tier into a read-only frame. */
-export function projectAsyncWidgetFrame(input: AsyncFrameProjectInput & { tier: PresentationAsyncFrame["tier"]; visibleRoots?: AsyncJobState[]; hidden?: PresentationAsyncFrame["hidden"] }): PresentationAsyncFrame {
+export function projectAsyncWidgetFrame(input: Omit<AsyncFrameProjectInput, "fullTask"> & { tier: PresentationAsyncFrame["tier"]; visibleRoots?: AsyncJobState[]; hidden?: PresentationAsyncFrame["hidden"] }): PresentationAsyncFrame {
 	const base = {
 		protocol: 1 as const,
 		surface: "async" as const,
@@ -3146,6 +3149,18 @@ export function projectAsyncWidgetFrame(input: AsyncFrameProjectInput & { tier: 
 		hidden = selection.hidden;
 	}
 	const jobs: PresentationAsyncJobSection[] = [];
+	// Same full-task rule as the native builder (buildWidgetLinesWithProjection), so the seam-drawn
+	// frame shows what the native widget shows for a single running child while expanded.
+	const sectionInput: AsyncFrameProjectInput = {
+		roots: input.roots,
+		jobs: input.jobs,
+		theme: input.theme,
+		width: input.width,
+		expanded: input.expanded,
+		frame: input.frame,
+		projectionFor: input.projectionFor,
+		fullTask: input.expanded && runningWidgetChildCount(input.roots, input.projectionFor) === 1,
+	};
 	if (queuedSummary) {
 		const queuedCount = widgetHeaderCounts(input.jobs).queued.length;
 		jobs.push({
@@ -3163,18 +3178,30 @@ export function projectAsyncWidgetFrame(input: AsyncFrameProjectInput & { tier: 
 			children: [],
 		});
 	}
-	if (visible.length === 1 && input.roots.length === 1 && !input.projectionFor(visible[0]!).children?.length) {
-		// Single-job layout: composed title + summary lines, then the detail rows.
+	if (visible.length === 1 && input.roots.length === 1) {
+		// Single-job layout, mirroring buildWidgetLinesWithProjection's single path (and the caller's
+		// compact card for a collapsed root without children) line for line: the card comes from the
+		// same native calls, split into title / summary / detail rows; materialized children follow as
+		// child lines. Hand-composing the head here drifted from native on three counts (children,
+		// collapsed workflows, collapsed parallel compaction) — hence the derivation.
 		const job = visible[0]!;
 		const projection = input.projectionFor(job);
-		const section = asyncJobSection(job, `async:${job.asyncId}`, input);
-		section.header.titleLine = `${input.theme.fg("toolTitle", themeBold(input.theme, singleWidgetTitle(job, projection)))} ${input.theme.fg("dim", "· background")}`;
-		const stats = widgetStats(job, input.theme, projection, !input.expanded);
-		section.header.summaryLine = `${widgetStatusGlyph(job, input.theme, input.frame)} ${themeBold(input.theme, widgetJobName(job))}${contextModeBadge(input.theme, job.context)}${stats ? ` ${input.theme.fg("dim", "·")} ${stats}` : ""}`;
+		const section = asyncJobSection(job, `async:${job.asyncId}`, sectionInput);
+		const childLines = section.childrenLines ?? [];
+		const card = !input.expanded && !projection.children?.length
+			? compactSingleWidgetLines(job, input.theme, input.width, input.frame, projection)
+			: buildSingleWidgetLines(job, input.theme, input.width, input.expanded, input.frame, projection, childLines.length, sectionInput.fullTask);
+		// Same two flags buildSingleWidgetLines uses to decide whether its second line is the summary.
+		const compactWorkflow = (!input.expanded || projection.inlineFleetCovered === true) && job.mode === "workflow";
+		const checklistPrimary = !input.expanded && job.mode === "workflow" && projection.checklist !== undefined;
+		const collapseDetails = !checklistPrimary && job.steps?.length === 1 && shouldCollapseSingleChildDetails(job, job.steps[0]!);
+		section.header.titleLine = card[0]!;
+		section.header.summaryLine = !compactWorkflow && !collapseDetails ? card[1] : undefined;
+		section.rows = asyncDetailRows(card.slice(section.header.summaryLine === undefined ? 1 : 2), true);
 		jobs.push(section);
 	} else {
 		for (const job of visible) {
-			const section = asyncJobSection(job, `async:${job.asyncId}`, input);
+			const section = asyncJobSection(job, `async:${job.asyncId}`, sectionInput);
 			const stats = widgetStats(job, input.theme, input.projectionFor(job), !input.expanded);
 			if (!section.header.compactWorkflow) {
 				section.header.itemHeadLine = `${widgetStatusGlyph(job, input.theme, input.frame)} ${themeBold(input.theme, widgetJobName(job))}${contextModeBadge(input.theme, job.context)}${stats ? ` ${input.theme.fg("dim", "·")} ${stats}` : ""}`;
@@ -3189,17 +3216,6 @@ export function projectAsyncWidgetFrame(input: AsyncFrameProjectInput & { tier: 
 		jobs,
 		...(hidden ?? input.hidden ?? {}),
 	};
-}
-
-/** The single-job widget title, extracted verbatim from buildSingleWidgetLines. */
-function singleWidgetTitle(job: AsyncJobState, projection: WorkflowWidgetProjection): string {
-	const count = job.mode === "workflow"
-		? projection.checklist?.total ?? projection.stageProgress?.total ?? job.stepsTotal ?? job.agents?.length ?? job.steps?.length
-		: job.mode === "chain" ? job.chainStepCount : projection.stageProgress?.total ?? job.stepsTotal ?? job.agents?.length ?? job.steps?.length;
-	const mode = widgetJobName(job);
-	return isSingleChildAsyncJob(job)
-		? "async subagent"
-		: `async subagent ${mode}${count && count > 1 ? ` (${count})` : ""}`;
 }
 
 function nativeSingleLine(frame: PresentationAsyncFrame, theme: Theme, width: number): string {
