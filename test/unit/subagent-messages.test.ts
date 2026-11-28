@@ -38,7 +38,7 @@ function renderEntry(customType: string, data: unknown, options: { expanded?: bo
 	return component.render(options.width ?? 100).map((line) => line.trimEnd());
 }
 
-function visibleLines(lines: string[]): string[] {
+function visibleLines(lines: readonly string[]): string[] {
 	return lines.map((line) => stripAnsi(line).trimEnd()).filter((line) => line.trim().length > 0);
 }
 
@@ -114,7 +114,7 @@ describe("subagent messages in the main chat", () => {
 		}
 	});
 
-	it("shows reminders, bg_wait wakes, and workflow notices as one CC ⎿ row", () => {
+	it("shows reminders, wait wakes, and workflow notices as one CC ⎿ row", () => {
 		const rows: Array<[string, unknown, string, string, string]> = [
 			["subagent-supervisor-unanswered", { requestIds: ["request-1"] }, "", "1 supervisor request unanswered", "<dim>1 supervisor request </dim><warning>unanswered</warning>"],
 			["subagent-supervisor-unanswered", { requestIds: ["request-1", "request-2"] }, "", "2 supervisor requests unanswered", "<dim>2 supervisor requests </dim><warning>unanswered</warning>"],
@@ -122,15 +122,16 @@ describe("subagent messages in the main chat", () => {
 			["subagent-supervisor-blocked", { blocked: true, requestIds: ["request-1"] }, "", "1 supervisor request blocked", "<dim>1 supervisor request </dim><error>blocked</error>"],
 			["subagent-completion-unanswered", undefined, "", "completion results unanswered", "<dim>completion results </dim><warning>unanswered</warning>"],
 			["subagent-completion-unhandled", undefined, "", "completion results unhandled", "<dim>completion results </dim><error>unhandled</error>"],
-			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "completed" }, "", "bg_wait: run run-1 completed", "<dim>bg_wait: run run-1 </dim><success>completed</success>"],
-			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "timed out" }, "", "bg_wait: run run-1 timed out", "<dim>bg_wait: run run-1 </dim><warning>timed out</warning>"],
-			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "reconciliation failed" }, "", "bg_wait: run run-1 reconciliation failed", "<dim>bg_wait: run run-1 </dim><error>reconciliation failed</error>"],
-			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "detached" }, "", "bg_wait: run run-1 detached", "<dim>bg_wait: run run-1 detached</dim>"],
-			["subagent-wait-subscription", undefined, "", "bg_wait fired", "<dim>bg_wait fired</dim>"],
+			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "completed" }, "", "wait: run run-1 completed", "<dim>wait: run run-1 </dim><success>completed</success>"],
+			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "timed out" }, "", "wait: run run-1 timed out", "<dim>wait: run run-1 </dim><warning>timed out</warning>"],
+			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "reconciliation failed" }, "", "wait: run run-1 reconciliation failed", "<dim>wait: run run-1 </dim><error>reconciliation failed</error>"],
+			["subagent-wait-subscription", { token: "wait-1", runId: "run-1", outcome: "detached" }, "", "wait: run run-1 detached", "<dim>wait: run run-1 detached</dim>"],
+			["subagent-wait-subscription", undefined, "", "wait fired", "<dim>wait fired</dim>"],
 			["subagent-incremental-child-notify", { childKey: "review", outcome: "failed" }, "", "workflow child review failed", "<dim>workflow child review </dim><error>failed</error>"],
 			["subagent-incremental-child-notify", undefined, "Workflow child paused (needs attention): **review**\nWorkflow run: wf-1", "workflow child review paused", "<dim>workflow child review </dim><warning>paused</warning>"],
 			["subagent-incremental-child-notify", undefined, "Something else", "workflow child update", "<dim>workflow child update</dim>"],
 			["subagent-workflow-result-write-failed", undefined, "", "workflow result save failed", "<dim>workflow result </dim><error>save failed</error>"],
+			["subagent-auto-resume", undefined, "Workflow wf-1 was not auto-resumed: launch failed: no slot.", "workflow auto-resume failed", "<dim>workflow auto-resume </dim><error>failed</error>"],
 		];
 		for (const [customType, details, content, text, toned] of rows) {
 			assert.deepEqual(visibleLines(renderMessage(customType, details, { content })), [`  ⎿  ${text} (ctrl+o to expand)`], text);
@@ -192,7 +193,7 @@ describe("subagent messages in the main chat", () => {
 			"",
 			"Should I drop the old `users.email` index first?",
 			"",
-			"Reply with: subagent_supervisor({ action: \"reply\", replyTo: \"request-1\", message: \"...\" })",
+			"Reply with: subagent({ action: \"reply\", replyTo: \"request-1\", message: \"...\" })",
 		].join("\n");
 		assert.deepEqual(visibleLines(renderMessage("subagent_supervisor_request", { ...request, reason: "need_decision" }, { content, expanded: true, width: 200 })), [
 			"  ⎿  worker needs a decision",
@@ -200,8 +201,8 @@ describe("subagent messages in the main chat", () => {
 			"     Run: run-1",
 			"     Agent: worker",
 			"     Child index: 0",
-			"     Should I drop the old `users.email` index first?",
-			"     Reply with: subagent_supervisor({ action: \"reply\", replyTo: \"request-1\", message: \"...\" })",
+			"     Should I drop the old users.email index first?",
+			"     Reply with: subagent({ action: \"reply\", replyTo: \"request-1\", message: \"...\" })",
 		]);
 	});
 

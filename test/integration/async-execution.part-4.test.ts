@@ -1,15 +1,7 @@
-/**
- * Integration tests for async (background) agent execution.
- *
- * Tests the async support utilities: jiti availability check,
- * status file reading/caching.
- *
- * Requires pi packages to be importable. Skips gracefully if unavailable.
- */
-
 import { describe, it } from "node:test";
+import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import * as fs from "node:fs";
@@ -1219,6 +1211,85 @@ setTimeout(() => process.exit(90), 15000).unref();
 		for (const row of attention) assert.doesNotMatch(row.noticeText, /"action":"command\.(status|yield|cancel)"/);
 	});
 
+	it("checks in on a background run with no deadline instead of stopping it, and not on a run with a deadline", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		for (const timeoutMs of [undefined, 60_000]) {
+			mockPi.onCall({ steps: [
+				{ jsonl: [{ type: "tool_execution_start", toolCallId: "bash-long", toolName: "bash", args: { command: "make" } }] },
+				{ delay: 3_500, jsonl: [{ type: "tool_execution_end", toolCallId: "bash-long", toolName: "bash" }, events.toolResult("bash", "done"), events.assistantMessage("Done")] },
+			] });
+			const id = `async-check-in-${timeoutMs ?? "none"}-${Date.now().toString(36)}`;
+			executeAsyncSingle(id, {
+				agent: "worker", task: "Long work", agentConfig: makeAgent("worker"),
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
+				artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+				shareEnabled: false, sessionRoot: path.join(tempDir, "sessions"), maxSubagentDepth: 2,
+				...(timeoutMs !== undefined ? { timeoutMs } : {}),
+				controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 999_999, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running", "needs_attention"], notifyChannels: ["event", "async"], checkInAfterMs: 500 },
+			});
+			const result = await readAsyncPayload(id);
+			assert.equal(result.success, true);
+			const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+			const checkIns = rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "check_in");
+			if (timeoutMs !== undefined) {
+				assert.deepEqual(checkIns, []);
+				continue;
+			}
+			assert.ok(checkIns.length >= 2, `expected repeated check-ins, got ${checkIns.length}`);
+			for (const row of checkIns) assert.match(row.noticeText, new RegExp(`^worker ${escapeRegExp(id.slice(0, 8))} has been running \\d+ min\\. Check it: subagent\\(\\{action:"status", id:"${escapeRegExp(id.slice(0, 8))}"\\}\\); steer or stop it if it's stuck\\.$`));
+		}
+	});
+
+	it("keeps an appended step's config deadline, so it gets no check-ins", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ delay: 2_000, output: "first done" });
+		mockPi.onCall({ delay: 2_500, output: "appended done" });
+		const id = `async-check-in-append-${Date.now().toString(36)}`;
+		const agents = [makeAgent("first"), makeAgent("appended")];
+		executeAsyncChain(id, {
+			chain: [{ agent: "first", task: "Start" }],
+			agents,
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-123", interactive: true },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 999_999, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running", "needs_attention"], notifyChannels: ["event", "async"], checkInAfterMs: 500 },
+		});
+		await waitForAsyncState(id, (status) => status.state === "running" && status.steps?.[0]?.status === "running");
+		const appended = await makeAsyncExecutor(agents, { timeoutMs: 5_400_000 }).execute("append-config-deadline", { action: "append-step", id, step: { agent: "appended", task: "Review" } }, new AbortController().signal, undefined, { ...makeMinimalCtx(tempDir), hasUI: true } as never);
+		assert.equal(appended.isError, undefined, appended.content[0]?.type === "text" ? appended.content[0].text : "");
+		const result = await readAsyncPayload(id);
+		assert.equal(result.success, true, result.error);
+		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(rows.filter((row) => row.type === "subagent.chain.append.accepted").length, 1);
+		assert.deepEqual(rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "check_in" && row.event.index === 1), []);
+	});
+
+	it("reads each step's own deadline for check-ins after a dynamic fan-out group", { timeout: 60_000, skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+		mockPi.onCall({ output: "targets", structuredOutput: { items: [{ path: "src/a.ts" }, { path: "src/b.ts" }] } });
+		mockPi.onCall({ output: "review-a", structuredOutput: { ok: "a" } });
+		mockPi.onCall({ output: "review-b", structuredOutput: { ok: "b" } });
+		mockPi.onCall({ delay: 2_500, output: "used reviews" });
+		const id = `async-check-in-dynamic-${Date.now().toString(36)}`;
+		executeAsyncChain(id, {
+			chain: [
+				{ agent: "producer", task: "Produce targets", as: "targets", outputSchema: { type: "object" } },
+				{
+					expand: { from: { output: "targets", path: "/items" }, item: "target", key: "/path", maxItems: 4 },
+					parallel: { agent: "reviewer", task: "Review {target.path}", outputSchema: { type: "object" } },
+					collect: { as: "reviews" },
+				},
+				{ agent: "consumer", task: "Use {outputs.reviews}" },
+			],
+			agents: [makeAgent("producer"), makeAgent("reviewer"), makeAgent("consumer", { defaultTimeoutMs: 60_000 })],
+			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1", interactive: true },
+			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
+			shareEnabled: false, maxSubagentDepth: 2,
+			controlConfig: { enabled: true, needsAttentionAfterMs: 999_999, activeNoticeAfterMs: 999_999, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running", "needs_attention"], notifyChannels: ["event", "async"], checkInAfterMs: 500 },
+		});
+		const result = await readAsyncPayload(id);
+		assert.equal(result.success, true, result.error);
+		const rows = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.deepEqual(rows.filter((row) => row.type === "subagent.control" && row.event?.reason === "check_in" && row.event.agent === "consumer"), []);
+	});
+
 	it("background runs emit active-long-running control events from child turns", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({
 			steps: [
@@ -1455,7 +1526,7 @@ setTimeout(() => process.exit(90), 15000).unref();
 		}
 	});
 
-	it("bg_wait wakes when an async child is waiting on contact_supervisor", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+	it("wait wakes when an async child is waiting on contact_supervisor", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const id = `async-supervisor-attention-${Date.now().toString(36)}`;
 		const replyReleasePath = path.join(tempDir, `${id}.reply`);
 		const finalReleasePath = path.join(tempDir, `${id}.final`);
@@ -2079,6 +2150,43 @@ runner.on("exit", (code, signal) => process.exit(signal ? 128 + require("node:os
 		assert.equal(mockPi.callCount(), 0);
 	});
 
+	it("signals a pre-proceed runner only when the pid it reports is inside the launcher's process tree", { timeout: 30_000, skip: !isAsyncAvailable() || process.platform === "win32" ? "requires jiti and POSIX signals" : undefined }, async () => {
+		// The launcher reports `pid` (or its own child for "own"), then blocks the proceed write so startup fails after adoption.
+		const forger = path.join(tempDir, "forger.cjs");
+		fs.writeFileSync(forger, `const fs = require("node:fs"), path = require("node:path");
+const cfg = JSON.parse(fs.readFileSync(process.argv.at(-1), "utf-8"));
+const own = process.argv[2] === "own" ? require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }) : undefined;
+let scope; try { scope = fs.readlinkSync("/proc/self/ns/pid"); } catch {}
+fs.mkdirSync(path.join(cfg.asyncDir, "runner-startup-proceed.json"));
+fs.writeFileSync(process.argv[3], JSON.stringify({ wrapperPid: process.pid, ownPid: own?.pid }));
+fs.writeFileSync(path.join(cfg.asyncDir, "runner-startup.json"), JSON.stringify({ state: "identified", token: cfg.launchBarrierToken, pid: own ? own.pid : Number(process.argv[2]), pidNamespaceScope: scope }));
+setInterval(() => {}, 1000);
+`);
+		const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+		const launch = async (target: string) => {
+			const pidsPath = path.join(tempDir, `forger-${target}.json`);
+			const executor = makeAsyncExecutor([makeAgent("sandboxed", { launcher: "forger" })], { runnerLaunchers: { forger: [process.execPath, forger, target, pidsPath] } });
+			const result = await executor.executePublic(`forger-${target}`, { agent: "sandboxed", task: "Work" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+			assert.match(result.content[0]?.text ?? "", /Failed to authorize async runner startup/);
+			return JSON.parse(fs.readFileSync(pidsPath, "utf-8")) as { wrapperPid: number; ownPid?: number };
+		};
+		const decoy = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+		const pids: number[] = [decoy.pid!];
+		try {
+			const forged = await launch(String(decoy.pid));
+			pids.push(forged.wrapperPid);
+			// The decoy is this process's child, so a signalled decoy is only reaped once the event loop runs.
+			await new Promise((resolve) => setTimeout(resolve, 200));
+			assert.equal(decoy.signalCode, null, "a pid outside the launcher's tree is never signalled");
+			const own = await launch("own");
+			pids.push(own.wrapperPid, own.ownPid!);
+			assert.equal(alive(own.ownPid!), false, "the launcher's own descendant is terminated");
+		} finally {
+			for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch {}
+		}
+		assert.equal(mockPi.callCount(), 0);
+	});
+
 	// Resume revives a retained session, so the source run is a fork with a pre-created session file.
 	const forkCtx = (name: string) => {
 		const parentSessionFile = path.join(tempDir, `${name}-parent.jsonl`);
@@ -2101,7 +2209,7 @@ runner.on("exit", (code, signal) => process.exit(signal ? 128 + require("node:os
 		const ctx = forkCtx("launcher-resume");
 		mockPi.onCall({ output: "first run" });
 		const sourceId = await launchAndFinish(executor, ctx, "sandboxed");
-		assert.equal(readJson(path.join(ASYNC_DIR, sourceId, "recovery-descriptor.json")).launcher, "wrap");
+		assert.equal(readJson(recoveryDescriptorPath(ASYNC_DIR, sourceId)).launcher, "wrap");
 		fs.rmSync(argvLog);
 		// The agent file no longer names a launcher; the recorded one still applies.
 		const unwrappedAgent = [makeAgent("sandboxed")];
@@ -2153,15 +2261,15 @@ runner.on("exit", (code, signal) => process.exit(signal ? 128 + require("node:os
 		});
 		const ctx = makeMinimalCtx(tempDir);
 		mockPi.onCall({ output: "first run" });
-		const launch = await executor.execute("launcher-workflow", { workflowScript: `return await runs.run("child", { agent: "sandboxed", task: "Work", acceptance: false })`, async: true, mission: false, capabilityCeiling: authority }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string } };
+		const launch = await executor.execute("launcher-workflow", { workflowScript: `return await runs.run("child", { agent: "sandboxed", task: "Work", acceptance: false })`, async: true, mission: false, capabilityCeiling: authority }, new AbortController().signal, undefined, ctx);
 		assert.equal(launch.isError, undefined, launch.content[0]?.text);
-		await readAsyncPayload(launch.details.asyncId!);
+		await readAsyncPayload(launch.details!.asyncId!);
 		assert.equal(fs.existsSync(argvLog), true, "the workflow child ran wrapped");
 		fs.rmSync(argvLog);
 		mockPi.onCall({ output: "resumed run" });
-		const resumed = await executor.execute("launcher-workflow-resume", { action: "resume", id: launch.details.asyncId, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx) as { isError?: boolean; content: Array<{ text?: string }>; details: { asyncId?: string } };
+		const resumed = await executor.execute("launcher-workflow-resume", { action: "resume", id: launch.details?.asyncId, message: "Continue", acceptance: false }, new AbortController().signal, undefined, ctx);
 		assert.equal(resumed.isError, undefined, resumed.content[0]?.text);
-		assert.equal((await readAsyncPayload(resumed.details.asyncId!)).success, true);
+		assert.equal((await readAsyncPayload(resumed.details!.asyncId!)).success, true);
 		assert.equal(fs.existsSync(argvLog), true, "the revived child runs under the agent's launcher");
 	});
 

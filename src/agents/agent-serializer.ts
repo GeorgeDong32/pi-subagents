@@ -6,7 +6,6 @@ export const KNOWN_FIELDS = new Set([
 	"name",
 	"package",
 	"description",
-	"advertise",
 	"alias",
 	"aliases",
 	"tools",
@@ -55,6 +54,8 @@ function joinComma(values: string[] | undefined): string | undefined {
 
 interface SerializeAgentOptions {
 	preserveFrontmatterFields?: ReadonlySet<string>;
+	/** The caller set inheritGlobalContext on create; write it even when false, because an absent field takes settings defaults. */
+	explicitInheritGlobalContext?: boolean;
 }
 
 export function serializeAgent(config: AgentConfig, options: SerializeAgentOptions = {}): string {
@@ -70,7 +71,6 @@ export function serializeAgent(config: AgentConfig, options: SerializeAgentOptio
 	} else {
 		lines.push(`description: ${config.description}`);
 	}
-	if (config.advertise === true || preserve("advertise")) lines.push(`advertise: ${config.advertise === true ? "true" : "false"}`);
 	const aliasesValue = joinComma(config.aliases);
 	if (aliasesValue || preserve("alias", "aliases")) lines.push(`aliases: ${aliasesValue ?? ""}`);
 
@@ -94,7 +94,7 @@ export function serializeAgent(config: AgentConfig, options: SerializeAgentOptio
 	if (config.thinking || preserve("thinking")) lines.push(`thinking: ${config.thinking ?? ""}`);
 	if (!preservingExistingFrontmatter || preserve("systemPromptMode")) lines.push(`systemPromptMode: ${config.systemPromptMode}`);
 	if (!preservingExistingFrontmatter || preserve("inheritProjectContext")) lines.push(`inheritProjectContext: ${config.inheritProjectContext ? "true" : "false"}`);
-	if (config.inheritGlobalContext || preserve("inheritGlobalContext")) lines.push(`inheritGlobalContext: ${config.inheritGlobalContext ? "true" : "false"}`);
+	if (config.inheritGlobalContext || preserve("inheritGlobalContext") || options.explicitInheritGlobalContext) lines.push(`inheritGlobalContext: ${config.inheritGlobalContext ? "true" : "false"}`);
 	if (!preservingExistingFrontmatter || preserve("inheritSkills")) lines.push(`inheritSkills: ${config.inheritSkills ? "true" : "false"}`);
 	if (config.defaultContext || preserve("defaultContext")) lines.push(`defaultContext: ${config.defaultContext ?? ""}`);
 	if (config.runner || preserve("runner")) {

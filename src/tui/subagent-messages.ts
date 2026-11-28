@@ -148,8 +148,8 @@ function supervisorReminderHeadline(details: unknown, status: "unanswered" | "bl
 }
 
 function waitSubscriptionHeadline(details: unknown): Headline {
-	if (!isRecord(details) || typeof details.runId !== "string" || typeof details.outcome !== "string") return ["bg_wait fired"];
-	return [`bg_wait: run ${details.runId} `, { status: details.outcome }];
+	if (!isRecord(details) || typeof details.runId !== "string" || typeof details.outcome !== "string") return ["wait fired"];
+	return [`wait: run ${details.runId} `, { status: details.outcome }];
 }
 
 /** Workflow child notices saved before render details existed are read from their first line. */

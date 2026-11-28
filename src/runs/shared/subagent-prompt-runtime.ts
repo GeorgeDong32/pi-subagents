@@ -7,7 +7,7 @@ import { registerNativeSupervisorClient } from "../../intercom/native-supervisor
 import { permissionDecision } from "./permissions.ts";
 import type { SteerRequest } from "../background/control-channel.ts";
 import { RUNTIME_EXTENSION_ACK_EVENT, isRuntimeAcknowledgedExtensionId } from "./runtime-acknowledged-extensions.ts";
-import { createStructuredOutputToolParameters, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, validateStructuredOutputValue } from "./structured-output.ts";
+import { createStructuredOutputToolParameters, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, prepareStructuredOutputArguments, validateStructuredOutputValue } from "./structured-output.ts";
 import { validateAcceptanceReport } from "./acceptance.ts";
 import { formatChildToolDiagnostic } from "./tool-availability.ts";
 import { shouldBlockToolForBudget, toolBudgetBlockedMessage, toolBudgetSoftNudge } from "./tool-budget.ts";
@@ -21,9 +21,11 @@ import { requestWatchdogPermission, type WatchdogPermissionRequest, type Watchdo
 import { SUBAGENT_WATCHDOG_WARNING_TYPE } from "../../watchdog/types.ts";
 import { captureWatchdogDiffBaseline, createWatchdogDiffTool, WATCHDOG_DIFF_TOOL_NAME } from "../../watchdog/diff-tool.ts";
 import { inheritedNestedRouteOf } from "./nested-events.ts";
-import { registerWaitTool } from "../background/wait-tool.ts";
+import { createWaitExecute } from "../background/wait-tool.ts";
 import { drainOutstandingWork } from "../background/auto-drain.ts";
 import { MODEL_ONLY_TOOL } from "../../shared/extension-context.ts";
+import { buildGuide, createGuidedSubagentTool } from "../../extension/guided-tool.ts";
+import { flattenSubagentToolOptions } from "../../extension/subagent-options.ts";
 import {
 	childSupervisorMetadata,
 	evaluateChildToolDiagnostic,
@@ -63,7 +65,6 @@ const PARENT_ONLY_CUSTOM_MESSAGE_TYPES = new Set([
 	"subagent-control",
 	"subagent-control-notice",
 ]);
-const SUBAGENT_ORCHESTRATION_SKILL_NAME_PATTERN = /<name>\s*pi-subagents\s*<\/name>/;
 const PROJECT_CONTEXT_XML_HEADER = "\n\n<project_context>\n\n";
 const PROJECT_CONTEXT_LEGACY_HEADER = "\n\n# Project Context\n\nProject-specific instructions and guidelines:\n\n";
 const SKILLS_HEADER = "\n\nThe following skills provide specialized instructions for specific tasks.";
@@ -88,7 +89,7 @@ function registerRuntimeExtensionAcknowledgements(pi: ExtensionAPI, sink: ((ids:
 	try {
 		const events = (pi as { events?: { on?: (event: string, handler: (payload: unknown) => unknown) => unknown } }).events;
 		events?.on?.(RUNTIME_EXTENSION_ACK_EVENT, acknowledge);
-		const onRuntimeEvent = pi.on as unknown as (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => void;
+		const onRuntimeEvent = pi.on as (event: string, handler: (event?: unknown, ctx?: unknown) => unknown) => void;
 		onRuntimeEvent("agent_end", finalize);
 		onRuntimeEvent("session_shutdown", finalize);
 	} catch {
@@ -191,12 +192,6 @@ export function stripInheritedSkills(prompt: string): string {
 	return `${prompt.slice(0, startIndex)}${prompt.slice(endIndex)}`;
 }
 
-export function stripSubagentOrchestrationSkill(prompt: string): string {
-	return prompt
-		.replace(/\n{0,2}<skill\s+name=["']pi-subagents["'][^>]*>[\s\S]*?<\/skill>\n{0,2}/g, "\n\n")
-		.replace(/[ \t]*<skill>\s*[\s\S]*?<\/skill>\s*/g, (block) => SUBAGENT_ORCHESTRATION_SKILL_NAME_PATTERN.test(block) ? "" : block);
-}
-
 function stripChildBoundaryInstructions(prompt: string): string {
 	let rewritten = prompt;
 	for (const instructions of [CHILD_SUBAGENT_BOUNDARY_INSTRUCTIONS, CHILD_FANOUT_BOUNDARY_INSTRUCTIONS, STRUCTURED_OUTPUT_INSTRUCTIONS]) {
@@ -219,7 +214,7 @@ function stripInheritedPromptText(prompt: string, options: InheritedPromptOption
 	if (!options.inheritSkills) {
 		rewritten = stripInheritedSkills(rewritten);
 	}
-	return stripChildBoundaryInstructions(stripSubagentOrchestrationSkill(rewritten));
+	return stripChildBoundaryInstructions(rewritten);
 }
 
 function childBoundary(options: ChildBoundaryOptions): string {
@@ -240,7 +235,7 @@ export function rewriteSubagentPrompt(prompt: string, options: InheritedPromptOp
 function filterChildPromptOptions(options: BeforeAgentStartEvent["systemPromptOptions"], inherited: InheritedPromptOptions): void {
 	if (!inherited.inheritProjectContext) options.contextFiles = [];
 	else if (!inherited.inheritGlobalContext) options.contextFiles = options.contextFiles.filter((file) => !isGlobalContextFile(file.path));
-	options.skills = inherited.inheritSkills ? options.skills.filter((skill) => skill.name !== "pi-subagents") : [];
+	if (!inherited.inheritSkills) options.skills = [];
 	// Role prompts can embed context, skill catalogs, or an earlier child's boundary as text.
 	if (options.customPrompt) options.customPrompt = stripInheritedPromptText(options.customPrompt, inherited);
 	if (options.appendSystemPrompt) options.appendSystemPrompt = stripInheritedPromptText(options.appendSystemPrompt, inherited);
@@ -250,8 +245,40 @@ function rewritesChildPrompt(config: ChildRuntimeConfig): boolean {
 	return config.inheritProjectContext !== undefined || config.inheritGlobalContext !== undefined || config.inheritSkills !== undefined || Boolean(config.fanoutChild);
 }
 
+/**
+ * An extension can replace the tools a request declares (pi-fabric's code mode sends only its own
+ * `fabric_exec`), and Pi only reports a throw from a request hook. This hook runs after every other
+ * extension's, so a child whose active allowlisted tools were left out records why and stops
+ * before the provider gets the request. A request that declares them all passes through unchanged.
+ */
+function registerDeclaredToolCheck(pi: ExtensionAPI, config: ChildRuntimeConfig, required: readonly string[]): void {
+	pi.on("context_with_system", (event, ctx) => {
+		const declared = new Set(getCurrentTools(event.messages).map((tool) => tool.name));
+		if (required.every((name) => declared.has(name))) return undefined;
+		const active = new Set(pi.getActiveTools());
+		// Only an active tool must be declared: an extension may leave a registered tool inactive on
+		// purpose (pi-web-access's `web_enable`), and one that never registered is agent_start's case.
+		const undeclared = required.filter((name) => active.has(name) && !declared.has(name));
+		if (undeclared.length === 0) return undefined;
+		const registered = new Set(pi.getAllTools().map((tool) => tool.name));
+		// A fork declares its parent's tools on purpose, to reuse the parent's prompt cache.
+		const uncallable = config.forkCacheKey ? [] : [...declared].filter((name) => !active.has(name));
+		config.toolDiagnostic?.({
+			...(config.agent ? { agent: config.agent } : {}),
+			required: [...required],
+			available: [...registered],
+			missing: [],
+			undeclared,
+			...(uncallable.length > 0 ? { uncallable } : {}),
+		});
+		ctx.abort();
+		return undefined;
+	});
+}
+
 /** Installed after every other extension: a returned prompt freezes out sections added after it. */
 export function registerSubagentPromptBoundary(pi: ExtensionAPI, config: ChildRuntimeConfig): void {
+	if (config.requiredTools) registerDeclaredToolCheck(pi, config, config.requiredTools);
 	if (!rewritesChildPrompt(config)) return;
 	// A returned prompt replaces the whole system prompt of every request. A fork must send its
 	// parent's prompt unchanged to reuse its prompt cache, so its boundary goes in its task
@@ -323,13 +350,21 @@ export function modelBefore(messages: readonly { role: string }[], forkedAt: num
  * than who it is. A fork is told which tools it can call, and it inherited the rest with the
  * parent's prompt, so its own versions of these sections are not repeated in its task message.
  */
-const LOADOUT_SECTIONS = new Set(["tools", "rules", "docs", "skills", "advertised_subagents", "mcp_servers", "project_context"]);
+const LOADOUT_SECTIONS = new Set(["tools", "rules", "docs", "skills", "mcp_servers", "project_context"]);
+
+/** The `<project_instructions path="…">` blocks Pi writes into a `project_context` section, by path. */
+function projectInstructionBlocks(section: string | null | undefined): Map<string, string> {
+	const blocks = new Map<string, string>();
+	for (const match of (section ?? "").matchAll(/<project_instructions\s+path=(["'])(.*?)\1\s*>[\s\S]*?<\/project_instructions>/gi)) blocks.set(match[2]!, match[0]);
+	return blocks;
+}
 
 /**
  * The child's own instructions, which a fork sends in its task message instead of its system
  * prompt: the text its own system messages (`own`) add, the sections it changed except the loadout
- * ones, the tools it can call, and its boundary. `parent` is the inherited system messages and
- * `child` the whole request.
+ * ones, the project instruction files the parent's prompt lacks (a child that works in another
+ * folder has that folder's AGENTS.md), the tools it can call, and its boundary. `parent` is the
+ * inherited system messages and `child` the whole request.
  */
 function forkInstructions(input: { parent: TranscriptMessages; child: TranscriptMessages; own: TranscriptMessages; boundary?: string }): string {
 	const parent = getCurrentSystemMessage(input.parent);
@@ -343,6 +378,9 @@ function forkInstructions(input: { parent: TranscriptMessages; child: Transcript
 	for (const [name, value] of Object.entries(child?.sections ?? {})) {
 		if (!LOADOUT_SECTIONS.has(name) && value && parent?.sections?.[name] !== value) parts.push(value);
 	}
+	const parentFiles = projectInstructionBlocks(parent?.sections?.project_context);
+	const missingFiles = [...projectInstructionBlocks(child?.sections?.project_context)].filter(([filePath]) => !parentFiles.has(filePath)).map(([, block]) => block);
+	if (missingFiles.length > 0) parts.push(["Project instructions for your working folder, which the parent's prompt does not include:", ...missingFiles].join("\n\n"));
 	if (input.boundary) parts.push(input.boundary);
 	return `<subagent_instructions>\n${parts.join("\n\n")}\n</subagent_instructions>`;
 }
@@ -480,22 +518,28 @@ function stripAssistantSubagentToolCallBlocks(message: unknown): unknown | undef
  * inherited as the parent sent it, so its requests can reuse the parent's prompt cache; only tool
  * ids are still made portable there. The child cannot run `subagent` either way.
  */
-export function stripParentOnlySubagentMessages(messages: unknown[], options: { sanitizeToolIds?: boolean; preserveBoundedCompositeToolIds?: boolean; preserveFanoutToolHistory?: boolean; inheritedBefore?: number } = {}): unknown[] {
-	const preserveCurrentFanoutToolHistory = options.preserveFanoutToolHistory === true;
+export function stripParentOnlySubagentMessages(messages: unknown[], options: { sanitizeToolIds?: boolean; preserveBoundedCompositeToolIds?: boolean; ownSubagentHistorySince?: number; inheritedBefore?: number } = {}): unknown[] {
+	const ownSince = options.ownSubagentHistorySince;
 	const sanitizeToolIds = options.sanitizeToolIds ?? true;
 	const inheritedBefore = options.inheritedBefore;
 	// Every message Pi projects from a session has a timestamp, so one without it was added at
 	// request time and is treated as the child's own.
 	const inherited = (message: unknown) => inheritedBefore !== undefined && typeof (message as { timestamp?: unknown })?.timestamp === "number" && (message as { timestamp: number }).timestamp < inheritedBefore;
+	const own = (message: unknown) => {
+		if (ownSince === undefined) return false;
+		const timestamp = (message as { timestamp?: unknown })?.timestamp;
+		return typeof timestamp !== "number" || timestamp >= ownSince;
+	};
 	let changed = false;
 	const filtered: unknown[] = [];
 	for (const message of messages) {
 		const keep = inherited(message);
-		if (!keep && (isParentOnlySubagentMessage(message) || (!preserveCurrentFanoutToolHistory && isSubagentToolResultMessage(message)))) {
+		const ownHistory = own(message);
+		if (!keep && (isParentOnlySubagentMessage(message) || (!ownHistory && isSubagentToolResultMessage(message)))) {
 			changed = true;
 			continue;
 		}
-		const stripped = keep || preserveCurrentFanoutToolHistory ? message : stripAssistantSubagentToolCallBlocks(message);
+		const stripped = keep || ownHistory ? message : stripAssistantSubagentToolCallBlocks(message);
 		if (stripped === undefined) {
 			changed = true;
 			continue;
@@ -527,7 +571,7 @@ export function registerPermissionGate(
 	if (!rules || Object.keys(rules).length === 0) return;
 	const rawWatchdogConfig = childWatchdog ? JSON.stringify(childWatchdog) : undefined;
 	const timeoutMs = childWatchdog?.agentEndTimeoutMs ?? 30_000;
-	const onRuntimeEvent = pi.on as unknown as (event: string, handler: (event: { toolName?: string; input?: unknown }, ctx: ExtensionContext) => unknown) => void;
+	const onRuntimeEvent = pi.on as (event: string, handler: (event: { toolName?: string; input?: unknown }, ctx: ExtensionContext) => unknown) => void;
 	onRuntimeEvent("tool_call", async (event, ctx) => {
 		const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
 		const decision = permissionDecision(rules, toolName);
@@ -571,7 +615,7 @@ function registerToolBudget(pi: ExtensionAPI, budget: ResolvedToolBudget | undef
 	let toolCount = 0;
 	let softNudged = false;
 	const sendUserMessage = (pi as { sendUserMessage?: (content: string, options: { deliverAs: "steer" }) => unknown }).sendUserMessage;
-	const onRuntimeEvent = pi.on as unknown as (event: string, handler: (event: { toolName?: string }) => unknown) => void;
+	const onRuntimeEvent = pi.on as (event: string, handler: (event: { toolName?: string }) => unknown) => void;
 	onRuntimeEvent("tool_call", (event) => {
 		const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
 		toolCount++;
@@ -592,11 +636,12 @@ function registerStructuredOutputTool(pi: ExtensionAPI, structured: NonNullable<
 	const terminalState = structured.terminalState ??= { captured: false };
 	const required = structured.acceptanceReport === "required";
 	const parameters = createStructuredOutputToolParameters(structured.schema, { acceptanceReport: structured.acceptanceReport });
-	const registerTool = pi.registerTool as unknown as (tool: {
+	const registerTool = pi.registerTool as (tool: {
 		name: string;
 		label: string;
 		description: string;
 		parameters: unknown;
+		prepareArguments: (args: unknown) => unknown;
 		execute: (_id: string, params: { value: unknown; acceptanceReport?: unknown }) => Promise<unknown>;
 	}) => void;
 	registerTool({
@@ -605,8 +650,9 @@ function registerStructuredOutputTool(pi: ExtensionAPI, structured: NonNullable<
 		label: "Structured Output",
 		description: "Submit the required final structured output for this subagent step. This terminates the step.",
 		parameters,
+		prepareArguments: (args: unknown) => prepareStructuredOutputArguments(structured.schema, args),
 		async execute(_id: string, params: { value: unknown; acceptanceReport?: unknown }) {
-			const validation = await validateStructuredOutputValue(structured.schema, params.value);
+			const validation = validateStructuredOutputValue(structured.schema, params.value);
 			if (validation.status === "invalid") {
 				throw new Error(`Structured output validation failed: ${validation.message}`);
 			}
@@ -630,7 +676,6 @@ function registerStructuredOutputTool(pi: ExtensionAPI, structured: NonNullable<
 	});
 }
 
-/** Register every child-side hook the prompt runtime owns for one child session. */
 export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?: ChildRuntimeConfig, drainObservation?: import("./readonly-drain-observation.ts").ReadonlyDrainObservation): void {
 	// A path-based load has no ChildRuntimeConfig. This can happen if an
 	// ambient-extension discovery path finds the runtime module in addition to
@@ -665,8 +710,19 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		resultFileCoalescer: { schedule: () => false, clear: () => {} },
 	} as unknown as SubagentState;
 	const nestedRootRunId = inheritedNestedRouteOf(config)?.rootRunId;
-	// fanout-child assigns config.hasPendingSupervisorRequest after this hook registers, so read it per wait.
-	if (typeof pi.registerTool === "function") registerWaitTool(pi, waitState, config.waitTool.enabled, undefined, config.waitTool.defaultTimeoutMs, { nestedRootRunId }, () => config.hasPendingSupervisorRequest?.() === true);
+	if (!config.fanoutChild && typeof pi.registerTool === "function") {
+		const wait = createWaitExecute(pi, waitState, undefined, { nestedRootRunId });
+		pi.registerTool(createGuidedSubagentTool(pi, {
+			guide: async () => buildGuide([], { canLaunch: false }),
+			canLaunch: false,
+			flatten: (params) => flattenSubagentToolOptions(params),
+			run: async (id, request, _nested, signal, onUpdate, ctx) => {
+				if (request.action === "wait") return wait(id, { id: request.id, all: request.all, nonBlocking: request.nonBlocking, timeoutMs: request.timeoutMs, stopOnAttention: request.stopOnAttention }, signal, onUpdate, ctx);
+				if (request.action === "status") return { content: [{ type: "text", text: "This child launched no runs; it cannot launch any." }], details: { mode: "management", results: [] } };
+				return { content: [{ type: "text", text: `This child cannot launch or manage runs; it can only wait for its own background work with subagent({action:"wait"}).` }], isError: true, details: { mode: "management", results: [] } };
+			},
+		}).tool);
+	}
 	const supervisorMetadata = childSupervisorMetadata(config);
 	let nativeSupervisorClientRegistered = false;
 	const registerNativeSupervisorClientOnce = (): void => {
@@ -674,7 +730,7 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 		nativeSupervisorClientRegistered = true;
 		registerNativeSupervisorClient(pi, supervisorMetadata);
 	};
-	const onRuntimeEvent = pi.on as unknown as (event: string, handler: (event: unknown, ctx?: ExtensionContext) => unknown) => void;
+	const onRuntimeEvent = pi.on as (event: string, handler: (event: unknown, ctx?: ExtensionContext) => unknown) => void;
 	onRuntimeEvent("session_start", (_event: unknown, ctx?: ExtensionContext) => {
 		const sessionManager = (ctx as { sessionManager?: Parameters<typeof resolveCurrentSessionId>[0] } | undefined)?.sessionManager;
 		waitState.currentSessionId = sessionManager ? resolveCurrentSessionId(sessionManager) : null;
@@ -732,11 +788,12 @@ export default function registerSubagentPromptRuntime(pi: ExtensionAPI, config?:
 	onRuntimeEvent("context_with_system", (event: unknown, ctx?: ExtensionContext) => {
 		if (!event || typeof event !== "object" || !("messages" in event) || !Array.isArray(event.messages)) return undefined;
 		const fork = config.forkCacheKey ? readInherited(ctx) : undefined;
+		const sessionStart = Date.parse(ctx?.sessionManager?.getHeader()?.timestamp ?? "") || 0;
 		const stripped = stripParentOnlySubagentMessages(event.messages, {
 			sanitizeToolIds: !COMPOSITE_TOOL_ID_APIS.has(ctx?.model?.api ?? ""),
 			// Providers that reuse the Codex Responses wire under their own api id (e.g. cliproxyapi-codex-responses) split call_id|item_id the same way.
 			preserveBoundedCompositeToolIds: ctx?.model?.api?.endsWith("-codex-responses") === true,
-			preserveFanoutToolHistory: config.fanoutChild,
+			ownSubagentHistorySince: sessionStart,
 			...(fork ? { inheritedBefore: fork.forkedAt } : {}),
 		});
 		const messages = fork ? projectForkRequest(stripped as Array<{ role: string }>, fork.system, fork.forkedAt, { boundary }) : stripped;

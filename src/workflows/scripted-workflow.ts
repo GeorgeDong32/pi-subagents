@@ -1,10 +1,11 @@
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve as resolvePath } from "node:path";
+import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
 import { createWorkflowScriptWorker } from "./workflow-script-worker.ts";
 import { DEFAULT_GLOBAL_CONCURRENCY_LIMIT, Semaphore } from "../runs/shared/parallel-utils.ts";
 import { HOST_STEP_MAX_COUNT } from "../runs/shared/host-step-status.ts";
 import { describeGateAcceptanceConflict, parseGateInput } from "../runs/shared/acceptance.ts";
+import { REQUIRE_LAUNCHER_SCOPE_ERROR } from "../runs/shared/runner-launcher.ts";
 import type { AcceptanceRecoveryMetadata, HostStepNode, SingleResult, WorkflowScriptFailureKind } from "../shared/types.ts";
 import { normalizeWorkflowHostCommandParams, type WorkflowHostCommandParams, type WorkflowHostCommandResult } from "./host-command.ts";
 
@@ -18,6 +19,7 @@ function validGitRef(ref: unknown): ref is string {
 }
 const requireFromPackage = createRequire(import.meta.url);
 const WORKFLOW_ASSEMBLY_FLUSH_TIMEOUT_MS = 5_000;
+const WORKFLOW_DRAIN_CHILD_MESSAGE = "Workflow draining; child not started.";
 
 export interface WorkflowScriptValidationError {
 	message: string;
@@ -39,8 +41,8 @@ export interface WorkflowScriptValidationResult {
 
 export interface WorkflowScriptValidationOptions {
 	maxSubagentSpawnsPerRun?: number;
-	/** Returns why launch-time resolution would reject this literal child agent name. */
-	agentNameError?: (name: string) => string | undefined;
+	/** Returns why launch-time resolution would reject this literal child agent name. `child.cwd` is the child's own literal absolute cwd and `child.agentScope` its own literal scope; launch looks the name up there, not at the workflow cwd and scope. */
+	agentNameError?: (name: string, child: { cwd?: string; agentScope?: string }) => string | undefined;
 }
 
 export interface WorkflowScriptChildResult {
@@ -208,6 +210,8 @@ export interface RunWorkflowScriptOptions {
 		set: (key: string, value: unknown) => void | Promise<void>;
 	};
 	registerStopChild?: (stop: ((key: string, message?: string) => boolean) | undefined) => void;
+	/** Drain: stop children that have not started, refuse new launches, and call `onDrained` once every started child has a result. Returns the started-child count. */
+	registerDrain?: (drain: ((onDrained: () => void) => number) | undefined) => void;
 	onTrace?: (trace: WorkflowScriptTraceEntry[]) => void;
 	onLanePlan?: (lanes: WorkflowLanePlan[]) => void;
 	onEmit?: (emits: unknown[]) => void;
@@ -279,14 +283,9 @@ const RECOVERY_REVIEW_ANAPHORIC_MUTATION_PATTERN = /\b(?:do|run|execute|perform|
 // preserves detection while preventing overlapping starts from rescanning the same suffix.
 const RECOVERY_REVIEW_MUTATING_PATH_COMMAND_PATTERN = /(?:^|[\s;,.`'"([{])(?:[^\s;,.`'"([{]*\/)?(?:rm|rmdir|unlink|truncate|mv|cp|chmod|chown)\b/i;
 const RECOVERY_REVIEW_WORD_CHARACTER_PATTERN = /^\w$/;
-// The separator and its four branches used to be one pattern, and three of those branches scanned
-// to the end of the line or of the path from every separator, so a prompt holding many separators
-// rescanned the same suffix once per separator. Each branch is now checked at its own anchor, and
-// the rest of the line or path it needs comes from a table built in one backward pass. Every
-// sub-pattern below is one branch of the former pattern, unchanged, so a separator still reaches
-// the same four branches at the same anchor.
+// Each branch after a separator is checked at its own anchor, and what it needs from the rest of the
+// line or path comes from tables built in one backward pass, so many separators never rescan a suffix.
 const RECOVERY_REVIEW_DASH_SEPARATOR_AT_PATTERN = /(?:[—–]|--|\s-\s|:|\s\/\s)/iy;
-// The same separator without the sticky anchor: it decides whether the tables are needed at all.
 const RECOVERY_REVIEW_DASH_SEPARATOR_EXISTS_PATTERN = /(?:[—–]|--|\s-\s|:|\s\/\s)/i;
 const RECOVERY_REVIEW_DASH_ACTION_AT_PATTERN = /(?:add|append|apply|change|cherry[ -]pick|clean|commit|copy|create|delete|edit|fix|implement|insert|make|merge|move|modify|mutate|open|patch|prepend|push|rebase|refactor|remove|rename|replace|revert|revise|rewrite|save|stage|stash|tag|touch|update|write)\b/iy;
 const RECOVERY_REVIEW_DASH_LAUNCH_AT_PATTERN = /(?:launch|start|spawn|run)\b/iy;
@@ -298,9 +297,7 @@ const RECOVERY_REVIEW_DASH_THEN_AT_PATTERN = /then/iy;
 const RECOVERY_REVIEW_DASH_LINE_STOP_CHARACTERS = ",.;!?\n";
 const RECOVERY_REVIEW_WHITESPACE_CHARACTER_PATTERN = /^\s$/;
 
-// A sticky pattern is one branch of the former pattern: lastIndex anchors it where the separator
-// scan arrived, so a check costs only the branch it matches. No check yields, so the shared
-// lastIndex cannot interleave with another call.
+// Sticky patterns: lastIndex anchors each check. No check yields, so the shared lastIndex cannot interleave.
 function matchesDashBranchAt(pattern: RegExp, text: string, index: number): boolean {
 	pattern.lastIndex = index;
 	return pattern.test(text);
@@ -317,7 +314,6 @@ function skipDashSeparatorWhitespace(text: string, index: number): number {
 	return index;
 }
 
-// The tables replace the forward scans the former pattern repeated from every separator.
 // workerAhead[i] says whether the rest of the line still holds the worker word, gitCommandAhead[i]
 // the same for a git command, and pathCommandAhead[i] whether the rest of the path holds a file
 // command behind a slash.
@@ -330,7 +326,6 @@ function acceptsDashLiveActionAt(text: string, index: number, workerAhead: Uint8
 }
 
 function mentionsDashLiveAction(text: string): boolean {
-	// Without a separator no branch can start, so a prompt that has none costs one scan.
 	if (!RECOVERY_REVIEW_DASH_SEPARATOR_EXISTS_PATTERN.test(text)) return false;
 	const workerAhead = new Uint8Array(text.length + 1);
 	const gitCommandAhead = new Uint8Array(text.length + 1);
@@ -347,7 +342,7 @@ function mentionsDashLiveAction(text: string): boolean {
 		const separatorLength = dashBranchLengthAt(RECOVERY_REVIEW_DASH_SEPARATOR_AT_PATTERN, text, index);
 		if (separatorLength === 0) continue;
 		// \s* and then\s+ only cross whitespace, and no branch starts with whitespace, so the end
-		// of that whitespace run is the only anchor the former pattern could accept.
+		// of that whitespace run is the only anchor a branch can match at.
 		const anchor = skipDashSeparatorWhitespace(text, index + separatorLength);
 		if (acceptsDashLiveActionAt(text, anchor, workerAhead, gitCommandAhead, pathCommandAhead)) return true;
 		if (!matchesDashBranchAt(RECOVERY_REVIEW_DASH_THEN_AT_PATTERN, text, anchor)) continue;
@@ -362,7 +357,7 @@ type GitCommandState = {
 	epsilon: GitCommandState[];
 };
 
-// This is the git branch of the former /i pattern, not a shell parser. afterOption and
+// This is the git branch of the dash-live check, not a shell parser. afterOption and
 // afterSpace implement (\s+OPTION)*\s+; short/special options can also take \s+V,
 // generic long options only =V. V keeps "[^"\n]*", '[^'\n]*' and \S+ alive together.
 function createMutatingGitStates(): { start: GitCommandState; accept: GitCommandState } {
@@ -868,81 +863,126 @@ function directObjectPropertyValue(node: AstNode, name: string): AstNode | undef
 	return value;
 }
 
-function validateStaticBaseRef(params: AstNode, owner: string): WorkflowScriptValidationError[] {
-	if (params.type !== "ObjectExpression" || !Array.isArray(params.properties)) return [];
-	// Inspect the final definition only. A later spread or unknown key may overwrite it.
-	for (let index = params.properties.length - 1; index >= 0; index--) {
-		const property = params.properties[index];
-		if (!astNode(property) || property.type !== "Property") return [];
-		const key = staticPropertyKey(property);
-		if (key === undefined) return [];
-		if (key !== "baseRef") continue;
-		if (property.kind !== "init" || !astNode(property.value)) return [];
-		const valueNode = property.value;
-		const value = literalString(valueNode);
-		if ((value !== undefined || valueNode.type === "Literal") && !validGitRef(value)) {
-			return [{ message: `${owner} ${BASE_REF_VALIDATION_ERROR}`, ...nodeLocation(valueNode) }];
-		}
-		return [];
-	}
-	return [];
+function arrayElements(node: unknown): unknown[] {
+	return astNode(node) && node.type === "ArrayExpression" && Array.isArray(node.elements) ? node.elements : [];
 }
 
-// Children with their own cwd, agentScope, or resume resolve agents elsewhere, and a
-// spread or computed key can replace `agent`; leave those to launch-time resolution.
-function staticChildAgentNode(params: unknown): AstNode | undefined {
+/** The final definition of `name` in an object literal; undefined when a later spread or unknown key may overwrite it. */
+function finalStaticProperty(node: AstNode, name: string): AstNode | undefined {
+	if (node.type !== "ObjectExpression" || !Array.isArray(node.properties)) return undefined;
+	for (let index = node.properties.length - 1; index >= 0; index--) {
+		const property = node.properties[index];
+		if (!astNode(property) || property.type !== "Property") return undefined;
+		const key = staticPropertyKey(property);
+		if (key === undefined) return undefined;
+		if (key === name) return property;
+	}
+	return undefined;
+}
+
+function validateStaticBaseRef(params: AstNode, owner: string): WorkflowScriptValidationError[] {
+	const property = finalStaticProperty(params, "baseRef");
+	if (property?.kind !== "init" || !astNode(property.value)) return [];
+	const valueNode = property.value;
+	const value = literalString(valueNode);
+	return (value !== undefined || valueNode.type === "Literal") && !validGitRef(value)
+		? [{ message: `${owner} ${BASE_REF_VALIDATION_ERROR}`, ...nodeLocation(valueNode) }]
+		: [];
+}
+
+// Same text as validateLaneSpecs in workflow-script-worker.cjs; a test compares the two.
+const LANE_RETAINED_RESUME_ERROR = "cannot resume a retained run id in runs.lanes; use runs.run(key, { resume: id }) outside lanes, or start the lane with an agent stage and use resume: \"previous\" later.";
+
+// A spread or unknown computed key on the lane can replace `stages`.
+function staticLane(lane: unknown): lane is AstNode {
+	return astNode(lane) && lane.type === "ObjectExpression" && Array.isArray(lane.properties)
+		&& lane.properties.every((property) => astNode(property) && property.type === "Property" && staticPropertyKey(property) !== undefined);
+}
+
+/** The launch-time first-stage resume rule, for lanes written out as literals. */
+function validateStaticLaneResumes(call: AstNode): WorkflowScriptValidationError[] {
+	const args = Array.isArray(call.arguments) ? call.arguments : [];
+	const lanes = arrayElements(args[0]);
+	const errors: WorkflowScriptValidationError[] = [];
+	for (let laneIndex = 0; laneIndex < lanes.length; laneIndex++) {
+		const lane = lanes[laneIndex];
+		// A spread shifts every later lane index the runtime reports.
+		if (astNode(lane) && lane.type === "SpreadElement") break;
+		if (!staticLane(lane)) continue;
+		const first = arrayElements(directObjectPropertyValue(lane, "stages"))[0];
+		if (!astNode(first)) continue;
+		const property = finalStaticProperty(first, "resume");
+		const resume = property?.kind === "init" ? literalString(property.value) : undefined;
+		if (resume !== undefined && resume !== "previous") errors.push({ message: `runs.lanes lane ${laneIndex} stage 0 ${LANE_RETAINED_RESUME_ERROR}`, ...nodeLocation(first) });
+	}
+	return errors;
+}
+
+interface StaticChildAgent {
+	agent: AstNode;
+	cwd?: string;
+	agentScope?: string;
+}
+// A spread or computed key can replace `agent`, a resume keeps the retained child's agent, and a cwd or
+// agentScope built at runtime could point anywhere; those stay with launch-time resolution. So does a relative
+// cwd: a foreground child resolves it against the parent cwd and a detached one against the workflow cwd, so
+// neither can be checked here without risking a false rejection. A child with its own literal absolute cwd or
+// agentScope is looked up where launch resolves it: there. A placed child's cwd names a directory on its
+// machine, so launch resolves the agent at the workflow cwd and the cwd is left out.
+function staticChildAgent(params: unknown): StaticChildAgent | undefined {
 	if (!astNode(params) || params.type !== "ObjectExpression" || !Array.isArray(params.properties)) return undefined;
 	let agent: AstNode | undefined;
+	let cwd: string | undefined;
+	let agentScope: string | undefined;
+	let placed = false;
 	for (const property of params.properties) {
 		if (!astNode(property) || property.type !== "Property") return undefined;
 		const key = staticPropertyKey(property);
-		if (key === undefined || key === "cwd" || key === "agentScope" || key === "resume") return undefined;
+		if (key === undefined || key === "resume") return undefined;
 		if (key === "agent") agent = property.kind === "init" && astNode(property.value) ? property.value : undefined;
+		else if (key === "cwd") {
+			cwd = literalString(property.value);
+			if (cwd === undefined || !isAbsolute(cwd)) return undefined;
+		} else if (key === "agentScope") {
+			agentScope = literalString(property.value);
+			if (agentScope === undefined) return undefined;
+		} else if (key === "machine") placed = true;
 	}
-	return literalString(agent) === undefined ? undefined : agent;
+	if (literalString(agent) === undefined) return undefined;
+	const staticAgent: StaticChildAgent = { agent: agent! };
+	if (cwd !== undefined && !placed) staticAgent.cwd = cwd;
+	if (agentScope !== undefined) staticAgent.agentScope = agentScope;
+	return staticAgent;
 }
 
-function validateStaticChildAgents(call: AstNode, agentNameError: (name: string) => string | undefined): WorkflowScriptValidationError[] {
+function validateStaticChildAgents(call: AstNode, agentNameError: NonNullable<WorkflowScriptValidationOptions["agentNameError"]>): WorkflowScriptValidationError[] {
 	const args = Array.isArray(call.arguments) ? call.arguments : [];
-	const elements = (node: unknown): unknown[] => astNode(node) && node.type === "ArrayExpression" && Array.isArray(node.elements) ? node.elements : [];
-	// A spread or unknown computed key on the lane can replace `stages`.
-	const staticLane = (lane: unknown): lane is AstNode => astNode(lane) && lane.type === "ObjectExpression" && Array.isArray(lane.properties)
-		&& lane.properties.every((property) => astNode(property) && property.type === "Property" && staticPropertyKey(property) !== undefined);
 	const children: Array<{ owner: string; params: unknown }> = directRunsCall(call, "run")
 		? [{ owner: "runs.run", params: args[1] }]
 		: directRunsCall(call, "all")
-			? elements(args[0]).map((params) => ({ owner: "runs.all item", params }))
+			? arrayElements(args[0]).map((params) => ({ owner: "runs.all item", params }))
 			: directRunsCall(call, "lanes")
-				? elements(args[0]).flatMap((lane) => staticLane(lane) ? elements(directObjectPropertyValue(lane, "stages")).map((params) => ({ owner: "runs.lanes stage", params })) : [])
+				? arrayElements(args[0]).flatMap((lane) => staticLane(lane) ? arrayElements(directObjectPropertyValue(lane, "stages")).map((params) => ({ owner: "runs.lanes stage", params })) : [])
 				: [];
 	const errors: WorkflowScriptValidationError[] = [];
 	for (const child of children) {
-		const agentNode = staticChildAgentNode(child.params);
-		const agentName = literalString(agentNode);
-		const error = agentName === undefined ? undefined : agentNameError(agentName);
-		if (agentNode && error) errors.push({ kind: "agent", message: `${child.owner}: ${error}`, ...nodeLocation(agentNode) });
+		const staticAgent = staticChildAgent(child.params);
+		if (!staticAgent) continue;
+		const agentName = literalString(staticAgent.agent);
+		const error = agentName === undefined ? undefined : agentNameError(agentName, { cwd: staticAgent.cwd, agentScope: staticAgent.agentScope });
+		if (error) errors.push({ kind: "agent", message: `${child.owner}: ${error}`, ...nodeLocation(staticAgent.agent) });
 	}
 	return errors;
 }
 
 function directRunsAllKeys(call: AstNode): Array<{ key: string; node: AstNode }> {
 	const args = Array.isArray(call.arguments) ? call.arguments : [];
-	const items = astNode(args[0]) && args[0].type === "ArrayExpression" && Array.isArray(args[0].elements) ? args[0].elements : [];
-	return items.flatMap((item) => {
+	return arrayElements(args[0]).flatMap((item) => {
 		if (!astNode(item)) return [];
 		const keyNode = directObjectPropertyValue(item, "key");
 		const key = literalString(keyNode);
 		return keyNode && key !== undefined ? [{ key, node: keyNode }] : [];
 	});
-}
-
-const MISSING_RUNS_ALL_KEY_RULE = "every runs.all item needs a stable key, for example runs.all([{ key: \"review\", agent, task }]).";
-
-/** True for an object literal whose own keys are all visible: no spread, getter, setter, or computed key. */
-function plainObjectLiteral(node: unknown): node is AstNode {
-	return astNode(node) && node.type === "ObjectExpression" && Array.isArray(node.properties)
-		// `__proto__: base` sets the prototype, and the runtime's destructuring reads a `key` found there.
-		&& node.properties.every((property) => astNode(property) && property.type === "Property" && property.kind === "init" && property.computed !== true && staticPropertyKey(property) !== "__proto__");
 }
 
 /** runs.all items certain to reach the runtime without a key: plain literals in the array, or the one result of a map callback. */
@@ -967,9 +1007,15 @@ function keylessRunsAllItems(call: AstNode): Array<{ node: AstNode; index?: numb
 	return keylessItemLiteral(result) ? [{ node: result }] : [];
 }
 
-/** A thenable item (`{ then: child.then }`) is awaited as a launched child, so only the runtime can check it. */
+/**
+ * An object literal whose own keys are all visible (no spread, getter, setter, or computed key) and has no `key`.
+ * A thenable item (`{ then: child.then }`) is awaited as a launched child, so only the runtime can check it.
+ */
 function keylessItemLiteral(node: unknown): node is AstNode {
-	return plainObjectLiteral(node) && !directObjectPropertyValue(node, "key") && !directObjectPropertyValue(node, "then");
+	return astNode(node) && node.type === "ObjectExpression" && Array.isArray(node.properties)
+		// `__proto__: base` sets the prototype, and the runtime's destructuring reads a `key` found there.
+		&& node.properties.every((property) => astNode(property) && property.type === "Property" && property.kind === "init" && property.computed !== true && staticPropertyKey(property) !== "__proto__")
+		&& !directObjectPropertyValue(node, "key") && !directObjectPropertyValue(node, "then");
 }
 
 function containsWorkflowLaunch(node: unknown): boolean {
@@ -1135,18 +1181,17 @@ export function validateWorkflowScript(script: string, options: WorkflowScriptVa
 			for (const entry of directRunsAllKeys(node)) if (!KEY_PATTERN.test(entry.key)) errors.push({ message: "runs.all item key must be 1-128 characters using letters, numbers, '.', '_' or '-', and start with a letter or number.", ...nodeLocation(entry.node) });
 			if (!runsRebound) for (const item of keylessRunsAllItems(node)) {
 				const subject = item.index === undefined ? "runs.all items built by this map(...) callback have no key" : `runs.all item ${item.index} has no key`;
-				errors.push({ message: `${subject}; ${MISSING_RUNS_ALL_KEY_RULE}`, ...nodeLocation(item.node) });
+				errors.push({ message: `${subject}; every runs.all item needs a stable key, for example runs.all([{ key: "review", agent, task }]).`, ...nodeLocation(item.node) });
 			}
 			const args = Array.isArray(node.arguments) ? node.arguments : [];
-			if (astNode(args[0]) && args[0].type === "ArrayExpression" && Array.isArray(args[0].elements)) {
-				for (const item of args[0].elements) if (astNode(item)) {
-					errors.push(...validateStaticBaseRef(item, "runs.all item"));
-					const message = definitelyNonJson(item);
-					if (message) errors.push({ message: `runs.all item params are invalid: ${message}.`, ...nodeLocation(item) });
-				}
+			for (const item of arrayElements(args[0])) if (astNode(item)) {
+				errors.push(...validateStaticBaseRef(item, "runs.all item"));
+				const message = definitelyNonJson(item);
+				if (message) errors.push({ message: `runs.all item params are invalid: ${message}.`, ...nodeLocation(item) });
 			}
 		}
 		if (directRunsCall(node, "host")) errors.push(...validateStaticHostCall(node));
+		if (directRunsCall(node, "lanes") && !runsRebound) errors.push(...validateStaticLaneResumes(node));
 		if (agentNameError) errors.push(...validateStaticChildAgents(node, agentNameError));
 		const boundaryValue = node.type === "CallExpression" && astNode(node.callee) && node.callee.type === "Identifier" && node.callee.name === "emit" && Array.isArray(node.arguments) && astNode(node.arguments[0])
 			? node.arguments[0]
@@ -1176,13 +1221,13 @@ export function validateWorkflowScript(script: string, options: WorkflowScriptVa
 				const keys = new Set(directRunsAllKeys(declaration.init.argument).map((entry) => entry.key));
 				if (keys.size === 0) continue;
 				const args = Array.isArray(declaration.init.argument.arguments) ? declaration.init.argument.arguments : [];
-				const itemCount = astNode(args[0]) && args[0].type === "ArrayExpression" && Array.isArray(args[0].elements) ? args[0].elements.length : 0;
-				const arrayResultShape = Array.from({ length: itemCount });
+				const itemCount = arrayElements(args[0]).length;
+				const orderedResults = Array.from({ length: itemCount });
 				for (const later of laterStatements) {
 					walkAstWithoutShadowedIdentifier(later, name, (node) => {
 						if (node.type !== "MemberExpression" || !astNode(node.object) || node.object.type !== "Identifier" || node.object.name !== name) return;
 						const property = node.computed === true ? literalString(node.property) : astNode(node.property) && node.property.type === "Identifier" ? node.property.name as string : undefined;
-						if (property && keys.has(property) && !(property in arrayResultShape)) errors.push({ message: `runs.all returns an ordered array; '${name}.${property}' is keyed access. Use an index, destructuring, or map(...).`, ...nodeLocation(node) });
+						if (property && keys.has(property) && !(property in orderedResults)) errors.push({ message: `runs.all returns an ordered array; '${name}.${property}' is keyed access. Use an index, destructuring, or map(...).`, ...nodeLocation(node) });
 					});
 					if (statement.kind !== "const" && astNode(later) && later.type === "ExpressionStatement" && definitelyReassignsBinding(later.expression, name)) break;
 				}
@@ -1325,7 +1370,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 	const trace: WorkflowScriptTraceEntry[] = [];
 	const children = new Map<string, WorkflowScriptChildResult>();
 	const childOrder: string[] = [];
-	const launches = new Map<string, { fingerprint: string; promise: Promise<WorkflowScriptChildResult>; observed: boolean; generatedLaneKey?: string }>();
+	const launches = new Map<string, { fingerprint: string; promise: Promise<WorkflowScriptChildResult>; observed: boolean; generatedLaneKey?: string; reuseTraced?: boolean }>();
 	const steers = new Map<number, { key: string; promise: Promise<WorkflowSteerResult>; observed: boolean }>();
 	const hostCalls = new Map<number, { key: string; promise: Promise<WorkflowHostCommandResult>; observed: boolean }>();
 	const stoppedLaunches = new Set<string>();
@@ -1338,6 +1383,10 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 	let acceptanceRecoveryBarrier: { key: string } | undefined;
 	let settled = false;
 	let finishing = false;
+	let draining = false;
+	let onDrained: (() => void) | undefined;
+	// Keys past the concurrency semaphore: a drain lets these finish and stops the rest.
+	const acquiredLaunches = new Set<string>();
 	let assemblyAbortRequested = false;
 	let assemblyFlushTimer: ReturnType<typeof setTimeout> | undefined;
 	let abortError: Error | undefined;
@@ -1384,6 +1433,12 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 	const recordAcceptanceRecoveryBarrier = (key: string, result: WorkflowScriptChildResult): void => {
 		if (isAcceptanceMetadataRecovery(result)) acceptanceRecoveryBarrier = { key };
 	};
+	const drainIfIdle = (): void => {
+		if (!onDrained || [...launches.keys()].some((key) => !children.has(key))) return;
+		const done = onDrained;
+		onDrained = undefined;
+		done();
+	};
 	const stopChild = (key: string, message = `Workflow child '${key}' stopped.`): boolean => {
 		if (!launches.has(key) || children.has(key)) return false;
 		stoppedLaunches.add(key);
@@ -1401,7 +1456,18 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 			error: message,
 		});
 		traceChanged();
+		drainIfIdle();
 		return true;
+	};
+	const drain = (done: () => void): number => {
+		if (!draining) {
+			draining = true;
+			onDrained = done;
+		}
+		for (const key of launches.keys()) if (!acquiredLaunches.has(key)) stopChild(key, WORKFLOW_DRAIN_CHILD_MESSAGE);
+		const started = [...launches.keys()].filter((key) => !children.has(key)).length;
+		drainIfIdle();
+		return started;
 	};
 	const notifyChildSettled = (key: string, result: WorkflowScriptChildResult): void => {
 		if (result.state === "running" || !options.onChildSettled || !options.workflowRunId) return;
@@ -1429,6 +1495,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 		}
 	};
 	options.registerStopChild?.(stopChild);
+	options.registerDrain?.(drain);
 
 	return await new Promise<WorkflowScriptResult>((resolve, reject) => {
 		const finish = (outcome: { value: unknown } | { error: Error & { workflowErrorKind?: unknown } }) => {
@@ -1443,6 +1510,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 				if (settled) return;
 				settled = true;
 				options.registerStopChild?.(undefined);
+				options.registerDrain?.(undefined);
 				if (timer) clearTimeout(timer);
 				options.signal?.removeEventListener("abort", onAbort);
 				void worker.terminate();
@@ -1583,7 +1651,8 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 			const respond = (promise: Promise<unknown>, responsePath?: string, onBoundaryError?: (error: unknown) => void) => {
 				void promise.then(
 					(value) => {
-						if (settled) return;
+						// While draining, the script gets no answers: a refusal it throws on would abort the started children.
+						if (settled || draining) return;
 						const normalized = responsePath ? omitNonJsonWorkflowResultMetadata(value) : omitUndefinedWorkflowValues(value);
 						if (!responsePath) {
 							worker.postMessage({ type: "response", callId: message.callId, ok: true, value: normalized });
@@ -1598,7 +1667,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 						}
 					},
 					(error: unknown) => {
-						if (!settled) {
+						if (!settled && !draining) {
 							const errorKind = error instanceof Error ? (error as { workflowErrorKind?: unknown }).workflowErrorKind : undefined;
 							worker.postMessage({ type: "response", callId: message.callId, ok: false, error: error instanceof Error ? error.message : String(error), ...(isWorkflowScriptFailureKind(errorKind) ? { errorKind } : {}) });
 						}
@@ -1683,6 +1752,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 					return respond(Promise.reject(error));
 				}
 				if (acceptanceRecoveryBarrier) return respond(Promise.reject(new Error(recoveryBarrierMessage(acceptanceRecoveryBarrier.key, `runs.host('${key}')`))));
+				if (draining) return respond(Promise.reject(new Error(`runs.host('${key}') refused: the workflow is draining.`)));
 				if (!options.host) return respond(Promise.reject(new Error("runs.host is unavailable in this host context.")));
 				if (hostCalls.size >= HOST_STEP_MAX_COUNT) return respond(Promise.reject(new Error(`workflowScript supports at most ${HOST_STEP_MAX_COUNT} runs.host calls.`)));
 				const startedAt = Date.now();
@@ -1750,8 +1820,13 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 			if (existing) {
 				if (existing.fingerprint !== fingerprint) return respond(Promise.reject(new Error(`Duplicate workflow key '${key}' used with incompatible launch params.`)));
 				if (callObserved) existing.observed = true;
-				trace.push({ operation: "run", key, state: "reused", ...workflowStringMetadata(params), ...(existing.generatedLaneKey ? { generatedLaneKey: existing.generatedLaneKey } : {}) });
-				traceChanged();
+				// Matching params make every later reuse entry identical, and each trace change rewrites the
+				// whole trace to status.json and events.jsonl, so a re-delivery loop would grow without bound.
+				if (!existing.reuseTraced) {
+					existing.reuseTraced = true;
+					trace.push({ operation: "run", key, state: "reused", ...workflowStringMetadata(params), ...(existing.generatedLaneKey ? { generatedLaneKey: existing.generatedLaneKey } : {}) });
+					traceChanged();
+				}
 				return respond(deliver(existing.promise), `runs.run('${key}') result`, (error) => children.set(key, responseBoundaryFailure(key, error)));
 			}
 			const permitError = options.oneUsePermit?.claim(key);
@@ -1759,6 +1834,8 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 			if (options.oneUsePermit && message.args.batch !== undefined) return respond(Promise.reject(new Error("Workflow child permit does not support runs.all.")));
 			if (options.oneUsePermit && params.resume !== undefined) return respond(Promise.reject(new Error("Workflow child permit does not support retained resume.")));
 			if (params.action !== undefined) return respond(Promise.reject(new Error(`runs.run('${key}') accepts execution params only; management action is not allowed.`)));
+			// Before admission, which resolves a resume target; the executor would only see this after that.
+			if (params.requireLauncher !== undefined) return respond(Promise.reject(new Error(`runs.run('${key}'): ${REQUIRE_LAUNCHER_SCOPE_ERROR}`)));
 			if (params.workflowScript !== undefined) return respond(Promise.reject(new Error(`runs.run('${key}') cannot start a nested workflow script.`)));
 			if (params.tasks !== undefined || params.chain !== undefined || params.parallel !== undefined || params.concurrency !== undefined || params.chainDir !== undefined) {
 				return respond(Promise.reject(new Error(`runs.run('${key}') accepts one child via { agent, task }; use runs.all(...) and JavaScript control flow for orchestration.`)));
@@ -1805,7 +1882,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 					return true;
 				});
 				admission = Promise.resolve().then(() => {
-					if (settled || finishing) return;
+					if (settled || finishing || draining) return;
 					for (const call of calls) assertRecoveryBarrierAllowsRun(call.key, call.params);
 					return options.admit?.(calls, childController.signal);
 				});
@@ -1813,6 +1890,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 			}
 			let resolvedResumeLineage: string[] | undefined;
 			const promise = admission.then(async () => {
+				if (draining) stopChild(key, WORKFLOW_DRAIN_CHILD_MESSAGE);
 				if (settled || finishing || stoppedLaunches.has(key)) {
 					const reason = childController.signal.reason;
 					const text = children.get(key)?.error ?? (reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Workflow script aborted.");
@@ -1854,6 +1932,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 						const text = children.get(key)?.error ?? (reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Workflow script aborted.");
 						return stoppedChildResult(key, text);
 					}
+					acquiredLaunches.add(key);
 					const result = await options.launch(key, launchParams, childSignal, { admitted: true, batch: batch !== undefined });
 					const autoResumeParams = setupAbortResumeParams(params, result, childSignal);
 					if (!autoResumeParams) return result;
@@ -1883,6 +1962,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 				trace.push(settledEntry);
 				traceChanged();
 				notifyChildSettled(key, normalized);
+				drainIfIdle();
 				return normalized;
 			}, (error: unknown) => {
 				const text = error instanceof Error ? error.message : String(error);
@@ -1893,6 +1973,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 				trace.push({ operation: "run", key, state: "failed", durationMs: Date.now() - startedAt, ...workflowStringMetadata(params), ...(generatedLaneKey ? { generatedLaneKey } : {}), error: text });
 				traceChanged();
 				notifyChildSettled(key, failure);
+				drainIfIdle();
 				return failure;
 			});
 			launches.set(key, { fingerprint, promise, observed: callObserved, ...(generatedLaneKey ? { generatedLaneKey } : {}) });

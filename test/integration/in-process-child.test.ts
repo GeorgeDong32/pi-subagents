@@ -14,7 +14,7 @@ import type { MockPi } from "../support/helpers.ts";
 import { createMockPi, createTempDir, events, makeAgent, makeAgentConfigs, removeTempDir } from "../support/helpers.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
 import { buildRunnerChildLaunch } from "../../src/runs/background/runner-child-launch.ts";
-import { childSessionFactory, createDefaultChildSessionFactory, disposeChildSessions, type ChildSessionFactory, type ChildSessionLaunch, type PiCodingAgentModule } from "../../src/runs/shared/child-session.ts";
+import { childSessionFactory, createDefaultChildSessionFactory, disposeChildSessionsForParent, type ChildSessionFactory, type ChildSessionLaunch, type PiCodingAgentModule } from "../../src/runs/shared/child-session.ts";
 import { createNestedRoute } from "../../src/runs/shared/nested-events.ts";
 import { createStructuredOutputRuntime } from "../../src/runs/shared/structured-output.ts";
 import type { ForegroundChildSessionControls, PlacementMachineReference, SingleResult } from "../../src/shared/types.ts";
@@ -54,7 +54,7 @@ describe("in-process foreground child", () => {
 		process.env.PI_SUBAGENT_CHILD_AGENT = "leaked-parent-value";
 		try {
 			mockPi.onCall({ output: "done" });
-			const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", { runId: "hooks-config", index: 3, waitToolEnabled: false });
+			const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", { runId: "hooks-config", index: 3 });
 			assert.equal(result.exitCode, 0);
 			const [session] = mockPi.sessions;
 			assert.ok(session, "child session was created");
@@ -62,7 +62,6 @@ describe("in-process foreground child", () => {
 			assert.equal(session.launch.runtime.runId, "hooks-config");
 			assert.equal(session.launch.runtime.childIndex, 3);
 			assert.equal(session.launch.runtime.fanoutChild, false);
-			assert.equal(session.launch.runtime.waitTool.enabled, false);
 			assert.equal(session.launch.runtime.steerInbox, undefined, "in-process children have no steer inbox");
 			assert.equal(session.launch.runtime.depth, 1);
 			assert.equal(session.task?.startsWith("Task: Task"), true);
@@ -104,7 +103,7 @@ describe("in-process foreground child", () => {
 
 	it("projects authoritative native-machine Git evidence into the public foreground result", async () => {
 		mockPi.onCall({ output: "done" }); const base = childSessionFactory(); const wrapped: ChildSessionFactory = { async create(input) { const child = await base.create(input); Object.defineProperty(child, "machineEvidence", { value: { provider: "herdr", machineId: "remote-machine", initial: { head: "aaa", dirty: false }, final: { head: "bbb", dirty: true } } }); return child; }, dispose: () => base.dispose() };
-		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", { runId: "native-git-evidence", waitToolEnabled: false, childSessionFactory: wrapped });
+		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", { runId: "native-git-evidence", childSessionFactory: wrapped });
 		assert.deepEqual(result.nativeMachine, { provider: "herdr", machineId: "remote-machine", initialGit: { head: "aaa", dirty: false }, finalGit: { head: "bbb", dirty: true } });
 	});
 
@@ -119,7 +118,7 @@ describe("in-process foreground child", () => {
 			fs.writeFileSync(file, "input\n");
 			mockPi.onCall({ writeFiles: [{ path: file, content: "changed\n" }], hangUntilAbort: true });
 			const base = childSessionFactory(); const wrapped: ChildSessionFactory = { async create(input) { const child = await base.create({ ...input, machine: undefined }); Object.defineProperty(child, "machineEvidence", { value: { provider: machine.provider, machineId: machine.id, initial: { head: "aaa", dirty: false }, final: { head: "aaa", dirty: false } } }); return child; }, dispose: () => base.dispose() };
-			const result = await runSync(repo, makeAgentConfigs(["echo"]), "echo", "Task", { runId: `git-evidence-${name}`, timeoutMs: 500, machine, waitToolEnabled: false, childSessionFactory: wrapped });
+			const result = await runSync(repo, makeAgentConfigs(["echo"]), "echo", "Task", { runId: `git-evidence-${name}`, timeoutMs: 500, machine, childSessionFactory: wrapped });
 			changed[name] = result.timeoutRecovery?.changedFiles;
 		}
 		assert.deepEqual(changed, { local: ["input.md"], rexSsh: [], herdr: [] });
@@ -162,6 +161,27 @@ describe("in-process foreground child", () => {
 			{ text: "Focus on tests.", mode: "steer" },
 			{ text: "Then update docs.", mode: "followUp" },
 		]);
+	});
+
+	it("drains completed foreground output after guidance rejection", async () => {
+		mockPi.onCall({ jsonl: [events.assistantMessage("Complete report")], keepAliveAfterFinalMessageMs: 15_000 });
+		const inner = childSessionFactory();
+		const rejecting: ChildSessionFactory = { ...inner, create: async (launch) => {
+			const session = await inner.create(launch);
+			session.steer = session.followUp = async () => { throw new Error("Child completed its acceptance report"); };
+			return session;
+		} };
+		let controls: ForegroundChildSessionControls | undefined;
+		const run = runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", {
+			runId: "rejected-after-report", childSessionFactory: rejecting, timeoutMs: 2_000,
+			onChildSession: (next) => { controls = next; },
+		});
+		await waitFor(() => controls !== undefined && mockPi.sessions[0]?.scriptedFinalEmitted === true);
+		await assert.rejects(controls!.steer("More guidance"), /completed/);
+		await assert.rejects(controls!.followUp("New work"), /completed/);
+		const result = await run;
+		assert.equal(result.exitCode, 0, result.error);
+		assert.equal(result.finalOutput, "Complete report");
 	});
 
 	it("does not abort when a steer arrives after the final stop and turn_start is delayed", async () => {
@@ -360,7 +380,7 @@ describe("in-process foreground child", () => {
 		assert.equal(receipt.detached, true);
 		assert.equal(receipt.detachedReason, "user request");
 		assert.equal(mockPi.sessions[0]?.aborted, false, "detach must not abort the session");
-		await disposeChildSessions();
+		await disposeChildSessionsForParent(undefined);
 		assert.equal(mockPi.sessions[0]?.aborted, false, "parent session shutdown must not abort a detached child");
 		fs.writeFileSync(release, "go");
 		await waitFor(() => terminal !== undefined);
@@ -374,7 +394,7 @@ describe("in-process foreground child", () => {
 		mockPi.onCall({ hangUntilAbort: true });
 		const run = runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", { runId: "shutdown-attached" });
 		await waitFor(() => mockPi.sessions[0]?.task !== undefined);
-		await disposeChildSessions();
+		await disposeChildSessionsForParent(undefined);
 		const result = await run;
 		assert.equal(result.exitCode, 1);
 		assert.equal(result.error, "Subagent stopped because the parent session shut down.");
@@ -392,7 +412,7 @@ function stubPi(session: Record<string, unknown> = {}, onReload?: () => void): P
 		createAgentSession: async () => ({ session: { bindExtensions: async () => {}, dispose() {}, extensionRunner: { hasHandlers: () => false }, subscribe: () => () => {}, prompt: async () => {}, abort: async () => {}, steer: async () => {}, followUp: async () => {}, messages: [], sessionId: "s", ...session } }),
 	} as unknown as PiCodingAgentModule;
 }
-const stubLaunch: ChildSessionLaunch = { cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, waitTool: { enabled: false }, fast: false } as ChildSessionLaunch["runtime"] };
+const stubLaunch: ChildSessionLaunch = { cwd: process.cwd(), storage: { kind: "memory" }, extensionPaths: [], ambientExtensions: false, hooks: [], noSkills: true, noContextFiles: true, runtime: { fanoutChild: false, depth: 1, fast: false } as ChildSessionLaunch["runtime"] };
 
 describe("default child session factory", () => {
 	it("serializes process env through extension loading and session start across concurrent launches", async () => {

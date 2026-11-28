@@ -1,9 +1,4 @@
 /**
- * Integration tests for single (sync) agent execution.
- *
- * Uses the local createMockPi() helper to simulate the pi CLI.
- * Tests the full spawn→parse→result pipeline in runSync without a real LLM.
- *
  * These tests require pi packages to be importable (they run inside a pi
  * environment or with pi packages installed). If unavailable, tests skip
  * gracefully.
@@ -123,7 +118,7 @@ interface MockPiCallRecord {
 	/** In-process child session launch (foreground children). */
 	launch?: { cwd: string; storage: { kind: string; sessionFile?: string; sessionDir?: string }; model?: string; tools?: string[]; excludeTools?: string[]; extensionPaths: string[]; hooks: string[]; noSkills: boolean; noContextFiles: boolean };
 	/** Typed child runtime config the in-process hooks received. */
-	runtime?: Record<string, unknown> & { sessionName?: string; intercomSessionName?: string; orchestratorTarget?: string; runId?: string; agent?: string; childIndex?: number; fanoutChild?: boolean; nestedParent?: { parentRunId: string; parentChildIndex?: number; depth: number }; depth?: number; maxDepth?: number; waitTool?: { enabled: boolean }; inheritProjectContext?: boolean; inheritSkills?: boolean; toolBudget?: unknown };
+	runtime?: Record<string, unknown> & { sessionName?: string; intercomSessionName?: string; orchestratorTarget?: string; runId?: string; agent?: string; childIndex?: number; fanoutChild?: boolean; nestedParent?: { parentRunId: string; parentChildIndex?: number; depth: number }; depth?: number; maxDepth?: number; inheritProjectContext?: boolean; inheritSkills?: boolean; toolBudget?: unknown };
 }
 
 function writeWatchdogSettings(projectDir: string, tailMs = 120_000): void {
@@ -175,7 +170,7 @@ function childWatchdogStatus(phase: "idle" | "reviewing" | "stale" | "failed", s
 	};
 }
 
-function mockAssistantMessage(text: string, stopReason: "stop" | "tool_use" = "stop") {
+function mockAssistantMessage(text: string, stopReason: "stop" | "tool_use" | "length" = "stop") {
 	return {
 		type: "message_end",
 		message: {

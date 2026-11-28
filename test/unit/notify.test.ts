@@ -17,7 +17,6 @@ import registerSubagentNotify, {
 	type RegisterSubagentNotifyOptions,
 	type SubagentNotifyDetails,
 	scheduledCompletionTriggersTurn,
-	incrementalChildCompletionTriggersTurn,
 } from "../../src/runs/background/notify.ts";
 import { SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_FOREGROUND_COMPLETE_EVENT } from "../../src/shared/types.ts";
 import { createResultDeliveryOwnership } from "../../src/runs/background/result-delivery-ownership.ts";
@@ -768,7 +767,6 @@ describe("registerSubagentNotify", () => {
 		assert.match((sent[0]!.message as { content: string }).content, /Background task completed: \*\*ok-1\*\*/);
 		assert.match((sent[1]!.message as { content: string }).content, /Background task failed: \*\*fail-1\*\*/);
 
-		// No deferred emission should arrive later.
 		clock.advance(1000);
 		assert.equal(sent.length, 2);
 	});
@@ -886,6 +884,22 @@ describe("completion formatting helpers", () => {
 			summary: "Done",
 			parallelHandoff: { path: "/tmp/run/handoff.json" },
 		}).handoffPath, "/tmp/run/handoff.json");
+	});
+
+	it("names a branch worktree cleanup kept under the parallel handoff line", () => {
+		const tip = "0123456789abcdef0123456789abcdef01234567";
+		const details = buildCompletionDetails({
+			id: "run",
+			agent: "worker",
+			success: true,
+			summary: "Done",
+			parallelHandoff: { path: "/tmp/run/handoff.json", keptBranches: [{ branch: "pi-subagents/run-0", tip }] },
+		});
+		const content = formatSingleCompletion(details);
+		assert.match(content, /\nParallel handoff: \/tmp\/run\/handoff\.json\nKept branch pi-subagents\/run-0 at 0123456789ab: its commits are on no other branch\./);
+		const parsed = parseSubagentNotifyContent(content);
+		assert.equal(parsed?.resultPreview, "Done");
+		assert.equal(formatSingleCompletion(parsed!), content);
 	});
 
 	it("formatSingleCompletion mirrors the in-handler single message shape", () => {
@@ -1304,27 +1318,6 @@ describe("scheduled completions", () => {
 		assert.equal((sent[0]!.message as { display?: boolean }).display, true);
 	});
 
-	it("wakes once for an actionable child failure but not an ordinary running success", () => {
-		const triggerTurns: boolean[] = [];
-		const pi = {
-			sendMessage(_message: unknown, options: unknown) {
-				if ((options as { triggerTurn?: boolean }).triggerTurn === true) triggerTurns.push(true);
-			},
-		};
-		for (const notification of [
-			{ workflowRunId: "workflow-1", childKey: "ready", outcome: "completed" as const, workflowRunning: true },
-			{ workflowRunId: "workflow-1", childKey: "broken", outcome: "failed" as const, workflowRunning: true },
-		]) {
-			pi.sendMessage(notification, { triggerTurn: incrementalChildCompletionTriggersTurn(notification, undefined) });
-		}
-		assert.equal(triggerTurns.length, 1, "only the actionable child failure should trigger a provider turn");
-	});
-
-	it("keeps a terminal child settlement as the workflow barrier", () => {
-		const terminal = { workflowRunId: "workflow-2", childKey: "last", outcome: "completed" as const, workflowRunning: false };
-		assert.equal(incrementalChildCompletionTriggersTurn(terminal, undefined), true);
-	});
-
 	it("still wakes the session when a quiet scheduled run fails, stops, or pauses", async () => {
 		const quietOrigin = { ...scheduledResult.scheduleOrigin, quiet: true };
 		assert.equal(scheduledCompletionTriggersTurn({ id: "45daa203" }, "completed"), true);
@@ -1550,4 +1543,21 @@ describe("completion notice output size", () => {
 		}));
 		assert.match(workflow, /- key=fix run=child-fix status=failed\n(?: {2}.*\n)*? {2}Error: Tool budget exhausted\n/);
 	});
+});
+
+it("does not crash when a completion arrives after the extension ctx went stale", async () => {
+	const events = createEventBus();
+	const stale = () => { throw new Error("This extension ctx is stale after session replacement or reload."); };
+	const pi = { events, isHeld: () => false, sendMessage: stale, on: stale };
+	const notifier = registerSubagentNotify(pi as never, { currentSessionId: "session-a", completionOwnerId: COMPLETION_OWNER_ID }, {
+		batchConfig: { enabled: false },
+		sendRegistry: createCompletionSendRegistry(),
+	});
+	try {
+		const delivered = await notifier.deliver(completionResult({ id: "stale-ctx-wake" }));
+		assert.equal(delivered, false);
+		assert.equal(notifier.hasPendingDelivery(), false);
+	} finally {
+		notifier.dispose();
+	}
 });

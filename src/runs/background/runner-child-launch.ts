@@ -38,6 +38,7 @@ export function buildRunnerChildLaunch(step: RunnerSubagentStep, ctx: RunnerChil
 		machine: step.machine,
 		remoteSkillNames: step.skills,
 		remoteReads: step.remoteReads,
+		acceptancePrompt,
 		parentSessionId: step.parentSessionId,
 		parentSessionFile: step.parentSessionFile,
 		forkCacheKey: step.context === "fork" ? deriveForkPromptCacheKey(step.parentSessionId) : undefined,
@@ -84,8 +85,6 @@ export function buildRunnerChildLaunch(step: RunnerSubagentStep, ctx: RunnerChil
 		childWatchdog: attempt.childWatchdog,
 		// registerChildWatchdog returns before reading the sink when unconfigured.
 		...(attempt.childWatchdog ? { watchdogStatus: attempt.watchdogStatus } : {}),
-		waitToolEnabled: step.waitToolEnabled,
-		waitToolDefaultTimeoutMs: step.waitToolDefaultTimeoutMs,
 		thinkingCeiling: step.thinkingCeiling,
 		maxSubagentDepth: step.maxSubagentDepth,
 		inherited: ctx.inheritedChildRuntime,

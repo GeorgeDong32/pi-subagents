@@ -44,9 +44,8 @@ function childWarningDetails(details: WatchdogWarningDetails, config: ChildWatch
 }
 
 /**
- * Register the child-side watchdog. Status events go to the sink the hosting
- * process passed in the child runtime config; the host folds them into the
- * child's event stream.
+ * Status events go to the sink the hosting process passed in the child runtime
+ * config; the host folds them into the child's event stream.
  */
 export function registerChildWatchdog(
 	pi: ExtensionAPI,
@@ -95,7 +94,7 @@ export function registerChildWatchdog(
 	const rememberContext = (ctx: ExtensionContext) => {
 		currentContext = ctx;
 	};
-	const onRuntimeEvent = pi.on as unknown as (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => void;
+	const onRuntimeEvent = pi.on as (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => void;
 	onRuntimeEvent("session_start", (_event, ctx) => {
 		rememberContext(ctx);
 		diffBaseline = startWatchdogDiffBaselineCapture(ctx.cwd);

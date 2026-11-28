@@ -8,6 +8,7 @@ import { updateActiveRunIndex } from "../../src/runs/background/active-run-index
 import { summarizeAsyncStatus } from "../../src/runs/background/async-status.ts";
 import { formatAsyncResultTranscript, formatAsyncRunTranscript } from "../../src/runs/background/fleet-view.ts";
 import { inspectSubagentStatus } from "../../src/runs/background/run-status.ts";
+import { resolveExternalCliRunnerStatus } from "../../src/runs/shared/external-cli-contract.ts";
 import { createNestedRoute, writeNestedEvent } from "../../src/runs/shared/nested-events.ts";
 import { claimRunFanoutBatch, createRunFanoutBudget, writeRunFanoutBudgetDescriptor } from "../../src/runs/shared/run-fanout-budget.ts";
 import { TEMP_ROOT_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
@@ -383,6 +384,21 @@ describe("async run status inspection", () => {
 			assert.equal(result.isError, undefined);
 			assert.match(text, /Adapter: external-cli v1 \(one-shot-stdin\)/);
 			assert.match(text, /Unsupported resume: The one-shot stdin adapter has no durable external session identity/);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("labels external-cli safety as the adapter profile, not a measurement", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-safety-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const runner = resolveExternalCliRunnerStatus({ adapter: "claude-code-writer", command: "claude" });
+			fs.mkdirSync(path.join(asyncRoot, "run-safety"), { recursive: true });
+			fs.writeFileSync(path.join(asyncRoot, "run-safety", "status.json"), JSON.stringify({ runId: "run-safety", mode: "single", state: "complete", startedAt: 100, lastUpdate: 200, steps: [{ agent: "writer", status: "complete", runner }] }), "utf-8");
+
+			const status = textContent(inspectSubagentStatus({ id: "run-safety" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") }));
+			assert.match(status, /\n  Safety \(adapter profile, not measured\): access=workspace-write, .*tools=Read,Write,Edit,Glob,Grep, mcp=empty-strict/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
@@ -1025,6 +1041,40 @@ describe("async run status inspection", () => {
 		}
 	});
 
+	it("names the id a status lookup misses and says what is active", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-missed-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const resultsDir = path.join(root, "results");
+			fs.mkdirSync(asyncRoot, { recursive: true });
+			fs.mkdirSync(resultsDir, { recursive: true });
+			// SAFETY: a missed lookup reads only the session id and the run maps of state.
+			const state = { currentSessionId: "session-current", asyncJobs: new Map(), foregroundControls: new Map(), foregroundRuns: new Map() } as SubagentState;
+			const inspect = () => inspectSubagentStatus({ id: "mission" }, { asyncDirRoot: asyncRoot, resultsDir, state });
+
+			const missed = inspect();
+			assert.equal(missed.isError, true);
+			assert.equal(textContent(missed), "Async run not found for 'mission'. No run matches that id or prefix. No active top-level async runs were found in this session.");
+
+			const sessionFile = path.join(root, "session.jsonl");
+			fs.writeFileSync(sessionFile, "", "utf-8");
+			fs.mkdirSync(path.join(asyncRoot, "live-run"));
+			fs.writeFileSync(path.join(asyncRoot, "live-run", "status.json"), JSON.stringify({
+				runId: "live-run", sessionId: "session-current", mode: "single", state: "running", startedAt: 100, lastUpdate: 200, sessionFile,
+				steps: [{ agent: "worker", status: "running", startedAt: 100, sessionFile }],
+			}), "utf-8");
+			updateActiveRunIndex(path.join(asyncRoot, "live-run"), "running");
+			const withActive = inspect();
+			assert.equal(withActive.isError, true);
+			assert.equal(textContent(withActive), "Async run not found for 'mission'. No run matches that id or prefix. Active top-level async runs in this session: live-run.");
+
+			const unscoped = inspectSubagentStatus({ id: "mission" }, { asyncDirRoot: asyncRoot, resultsDir });
+			assert.equal(textContent(unscoped), "Async run not found for 'mission'. No run matches that id or prefix. Use the run id from the launch reply.");
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("escapes terminal control sequences in remembered foreground transcripts", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-foreground-transcript-unsafe-"));
 		try {
@@ -1568,7 +1618,7 @@ describe("async run status inspection", () => {
 				mode: "workflow",
 				state: "paused",
 				activityState: "needs_attention",
-				error: "Run 'detaches' detached for intercom coordination. Reply to the supervisor request first, then wait with bg_wait({ id: \"child-detached\" }). Use subagent({ action: \"status\", id: \"child-detached\" }) to recover the result; do not resume or launch a replacement while it remains detached.",
+				error: "Run 'detaches' detached for intercom coordination. Reply to the supervisor request first, then wait with subagent({ action: \"wait\", id: \"child-detached\" }). Use subagent({ action: \"status\", id: \"child-detached\" }) to recover the result; do not resume or launch a replacement while it remains detached.",
 				startedAt: 100,
 				lastUpdate: 200,
 				steps: [{
@@ -1584,7 +1634,7 @@ describe("async run status inspection", () => {
 			const result = inspectSubagentStatus({ id: "workflow-detached" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") });
 			const text = textContent(result);
 			assert.match(text, /Reply to the supervisor request first/);
-			assert.match(text, /wait with bg_wait\(\{ id: "child-detached" \}\)/);
+			assert.match(text, /wait with subagent\(\{ action: "wait", id: "child-detached" \}\)/);
 			assert.match(text, /do not resume or launch a replacement while it remains detached/);
 			assert.match(text, /Recovery workflow child 'detaches'/);
 			assert.doesNotMatch(text, /Revive workflow child 'detaches'/);

@@ -31,6 +31,16 @@ describe("collectSubagentCost workflow receipts", () => {
 		assert.equal(report.childTotal.input, 12);
 	});
 
+	it("counts wait results that older sessions saved as bg_wait", () => {
+		const usage = { input: 7, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
+		const { report } = collectWithErrors([
+			{ type: "message", message: { role: "toolResult", toolName: "bg_wait", details: { mode: "single", runId: `foreground-wait-${process.pid}`, results: [{ agent: "scout", usage }] } } },
+			{ type: "message", message: { role: "toolResult", toolName: "bg_wait", details: { status: "done", taskId: "shell-1" } } },
+		]);
+		assert.equal(report.children.length, 1);
+		assert.equal(report.childTotal.input, 7);
+	});
+
 	it("counts a running async workflow without a receipt as unavailable without logging", () => {
 		const workflowRunId = `async-running-${process.pid}`;
 		const asyncDir = path.join(DIRS.async, workflowRunId);

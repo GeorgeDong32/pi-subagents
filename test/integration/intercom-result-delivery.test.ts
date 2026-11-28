@@ -24,6 +24,8 @@ import {
 	removeTempDir,
 	tryImport,
 } from "../support/helpers.ts";
+import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
+import { writeFileCreatingDir } from "../support/helpers.ts";
 
 interface ExecutorResult {
 	content: Array<{ text?: string }>;
@@ -188,10 +190,11 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 	function writeRecoveryDescriptor(asyncDir: string, runId: string, agent = "worker", overrides: Record<string, unknown> = {}): void {
 		const runFanoutBudget = createRunFanoutBudget(runId, 64);
 		budgetDirectories.push(runFanoutBudget.directory);
-		fs.writeFileSync(path.join(asyncDir, "recovery-descriptor.json"), JSON.stringify({
+		writeFileCreatingDir(recoveryDescriptorPath(path.dirname(asyncDir), path.basename(asyncDir)), JSON.stringify({
 			version: 1,
 			runFanoutBudget,
 			sourceRunId: runId,
+			sessionId: "session-123",
 			agent,
 			cwd: tempDir,
 			systemPromptMode: "replace",
@@ -337,7 +340,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				sessionFile,
 				steps: [{ agent: "worker", status: "complete", sessionFile }],
 			}, null, 2), "utf-8");
-			writeRecoveryDescriptor(sourceAsyncDir, sourceRunId);
+			writeRecoveryDescriptor(sourceAsyncDir, sourceRunId, "worker", { sessionFile });
 			const { executor } = makeExecutor();
 
 			const result = await executor.execute(
@@ -537,6 +540,9 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		});
 		const expectedRunId = externalJobFollowUpRunId(requestDigest);
 		const continuationAsyncDir = path.join(ASYNC_DIR, expectedRunId);
+		const timedMessage = "Take two hours on the next pass.";
+		const timedRequestDigest = externalJobFollowUpRequestDigest({ provider: "surf-oracle", parentProviderJobId: "job-parent", promptDigest: externalJobPromptDigest(timedMessage), options: { tier: "pro" } });
+		const timedRunId = externalJobFollowUpRunId(timedRequestDigest);
 		const sourceRepo = path.join(tempDir, "retained-follow-up-repo");
 		const baseDir = path.join(tempDir, "retained-follow-up-trees");
 		const retainedTree = path.join(baseDir, path.basename(sourceRepo), "retained");
@@ -556,7 +562,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				assert.equal(input.parentProviderJobId, "job-parent");
 				assert.equal(input.sourceRunId, sourceRunId);
 				assert.equal(input.sourceStepIndex, 0);
-				assert.equal(input.requestDigest, requestDigest);
+				assert.ok([requestDigest, timedRequestDigest].includes(input.requestDigest));
 				return { providerJobId: "job-child", state: "completed", conversationUrl: "https://surf.example/c/job-child" };
 			},
 			status: (providerJobId) => ({ providerJobId, state: "completed" }),
@@ -615,17 +621,33 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				serviceExternalJobBridgeRequests(continuationAsyncDir);
 				await new Promise((resolve) => setTimeout(resolve, 25));
 			}
-			const status = JSON.parse(fs.readFileSync(path.join(continuationAsyncDir, "status.json"), "utf-8")) as { steps?: Array<{ externalJob?: Record<string, unknown> }> };
+			const status = JSON.parse(fs.readFileSync(path.join(continuationAsyncDir, "status.json"), "utf-8")) as { timeoutMs?: number; steps?: Array<{ externalJob?: Record<string, unknown> }> };
 			assert.equal(followUps, 1);
+			assert.equal(status.timeoutMs, 1_800_000, "a follow-up from a session without a UI keeps the 30-minute default");
 			assert.equal(status.steps?.[0]?.externalJob?.operation, "follow-up");
 			assert.equal(status.steps?.[0]?.externalJob?.parentProviderJobId, "job-parent");
 			assert.equal(status.steps?.[0]?.externalJob?.requestDigest, requestDigest);
 			assert.equal(status.steps?.[0]?.externalJob?.providerJobId, "job-child");
+
+			const timed = await executor.execute("resume-external-job-timed", { action: "resume", id: sourceRunId, message: timedMessage, timeoutMs: 7_200_000 }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+			assert.equal(timed.isError, undefined, timed.content[0]?.text ?? "timed follow-up failed");
+			assert.equal(timed.details?.asyncId, timedRunId);
+			const timedResultPath = path.join(RESULTS_DIR, `${timedRunId}.json`);
+			const timedDeadline = Date.now() + 10_000;
+			while (!fs.existsSync(timedResultPath)) {
+				if (Date.now() >= timedDeadline) assert.fail("Timed out waiting for the timed external-job follow-up result");
+				serviceExternalJobBridgeRequests(path.join(ASYNC_DIR, timedRunId));
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			}
+			const timedStatus = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, timedRunId, "status.json"), "utf-8")) as { timeoutMs?: number };
+			assert.equal(timedStatus.timeoutMs, 7_200_000, "the call's timeoutMs wins over the no-UI default");
 		} finally {
 			try { execFileSync("git", ["-C", sourceRepo, "worktree", "remove", "--force", retainedTree], { stdio: "ignore" }); } catch {}
 			fs.rmSync(sourceAsyncDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 			fs.rmSync(continuationAsyncDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 			fs.rmSync(path.join(RESULTS_DIR, `${expectedRunId}.json`), { force: true });
+			fs.rmSync(path.join(ASYNC_DIR, timedRunId), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+			fs.rmSync(path.join(RESULTS_DIR, `${timedRunId}.json`), { force: true });
 		}
 	});
 
@@ -1054,7 +1076,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 					{ agent: "b", status: "complete", sessionFile: secondSession, model: "anthropic/claude-sonnet-4", thinking: "high" },
 				],
 			}, null, 2), "utf-8");
-			writeRecoveryDescriptor(asyncDir, runId, "b", { model: "anthropic/claude-sonnet-4:high" });
+			writeRecoveryDescriptor(asyncDir, runId, "b", { model: "anthropic/claude-sonnet-4:high", sessionFile: secondSession });
 			const { executor } = makeExecutor({ agents: [makeAgent("a"), makeAgent("b")] });
 
 			const result = await executor.execute(
@@ -1106,7 +1128,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				sessionFile,
 				steps: [{ agent: "worker", status: "complete", launchContractDigest: "source-launch-contract-digest" }],
 			}, null, 2), "utf-8");
-			writeRecoveryDescriptor(asyncDir, runId, "worker", { launchContractDigest: "source-launch-contract-digest" });
+			writeRecoveryDescriptor(asyncDir, runId, "worker", { launchContractDigest: "source-launch-contract-digest", sessionFile });
 			const { executor, events } = makeExecutor();
 
 			const result = await executor.execute(
@@ -1120,7 +1142,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			assert.equal(result.isError, undefined);
 			assert.match(result.content[0]?.text ?? "", /Revived async subagent from/);
 			assert.match(result.content[0]?.text ?? "", /Do not run sleep timers or polling loops/);
-			assert.match(result.content[0]?.text ?? "", /Use bg_wait only/);
+			assert.match(result.content[0]?.text ?? "", /Use subagent\(\{ action: "wait" \}\) only/);
 			assert.match(result.content[0]?.text ?? "", /Status if needed: subagent\(\{ action: "status"/);
 			assert.doesNotMatch(result.content[0]?.text ?? "", /Follow:/);
 			const revivedId = result.details?.asyncId;
@@ -1165,7 +1187,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				parentWorkflowRunId: workflowRunId, workflowKey: "memory", sessionFile,
 				steps: [{ agent: "worker", status: "failed", sessionFile, error: "429 rate limit" }],
 			}), "utf-8");
-			writeRecoveryDescriptor(childDir, childRunId);
+			writeRecoveryDescriptor(childDir, childRunId, "worker", { sessionFile });
 			const { executor } = makeExecutor();
 
 			const revived = await executor.execute("revive-workflow-child", { action: "resume", id: childRunId, message: "Retry after the rate limit." }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
@@ -1272,6 +1294,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				steps: [{ agent: "removed-worker", status: "paused", sessionFile }],
 			}, null, 2), "utf-8");
 			writeRecoveryDescriptor(asyncDir, runId, "removed-worker", {
+				sessionFile,
 				model: "anthropic/claude-sonnet-4:high",
 				tools: ["read"],
 				systemPrompt: "Original persisted prompt",
@@ -1323,7 +1346,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			sessionFile,
 			steps: [{ agent: "worker", status: "complete" }],
 		}, null, 2), "utf-8");
-		writeRecoveryDescriptor(sourceAsyncDir, sourceRunId);
+		writeRecoveryDescriptor(sourceAsyncDir, sourceRunId, "worker", { sessionFile });
 		try {
 			const { executor } = makeExecutor();
 			const first = await executor.execute(
@@ -1389,7 +1412,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 				sessionFile,
 				steps: [{ agent: "worker", status: "complete", sessionFile }],
 			}, null, 2), "utf-8");
-			writeRecoveryDescriptor(sourceAsyncDir, sourceRunId);
+			writeRecoveryDescriptor(sourceAsyncDir, sourceRunId, "worker", { sessionFile, sessionId: parentSessionId });
 			const competingLease = acquireSessionLease({ sessionFile, runId: "workflow-competing-revival", sourceRunId, parentSessionId });
 			const { executor } = makeExecutor({ maxActiveAsyncRunsPerSession: 1 });
 			const ctx = makeMinimalCtx(tempDir);
@@ -1487,7 +1510,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 			sessionFile,
 			steps: [{ agent: "worker", status: "complete", sessionFile }],
 		}, null, 2), "utf-8");
-		writeRecoveryDescriptor(sourceAsyncDir, sourceRunId);
+		writeRecoveryDescriptor(sourceAsyncDir, sourceRunId, "worker", { sessionFile, sessionId: parentSessionId });
 		const sourceCapacity = acquireActiveAsyncCapacity({ sessionId: parentSessionId, limit: 1, runId: sourceRunId, kind: "runner", asyncDir: sourceAsyncDir });
 		assert.ok(sourceCapacity);
 		sourceCapacity.markStarted("source-runner");
@@ -1692,7 +1715,7 @@ describe("intercom result delivery cutover", { skip: !available ? "executor not 
 		const runId = original.details?.runId;
 		assert.ok(runId, "expected foreground run id");
 		assert.equal(original.details?.results?.[0]?.acceptance?.status, "pending");
-		assert.match(original.content[0]?.text ?? "", /bg_wait\(\{ id:/);
+		assert.match(original.content[0]?.text ?? "", /subagent\(\{ action: "wait", id:/);
 		const metadataPath = original.details?.results?.[0]?.artifactPaths?.metadataPath;
 		assert.ok(metadataPath);
 		const pendingMetadata = JSON.parse(fs.readFileSync(metadataPath, "utf-8")) as { acceptance?: { status?: string } };

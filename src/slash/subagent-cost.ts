@@ -156,13 +156,6 @@ function metadataUsage(
 	return undefined;
 }
 
-/**
- * Collect parent and child usage for the current session branch. Foreground
- * children come from persisted `subagent`/`bg_wait` tool-result details; async
- * runs come from those results and `subagent-notify` completions. Async workflow
- * children are resolved through receipts, and other async runs through their
- * status steps, then artifact metadata.
- */
 export function collectSubagentCost(
 	ctx: ExtensionContext,
 	state: Pick<SubagentState, "baseCwd" | "artifactDirPreference">,
@@ -262,7 +255,6 @@ export function collectSubagentCost(
 				if (!usage || !addChild({ ...ref, usage })) unresolvedAsyncChildren += 1;
 			}
 		} catch (error) {
-			// Without a receipt, a bg_wait completion cannot prove it reported every child (a stopped workflow may omit one).
 			unresolvedAsyncChildren += 1;
 			// A running workflow has no receipt yet; readWorkflowReceipt keeps the ENOENT as its cause.
 			const missing = (error as NodeJS.ErrnoException).code === "ENOENT" || ((error as Error).cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
@@ -271,7 +263,6 @@ export function collectSubagentCost(
 	}
 
 	for (const asyncRunId of asyncRunIds) {
-		// A bg_wait completion already reported this run's results; its children carry no child runId.
 		if (completedRunIds.has(asyncRunId)) continue;
 		try {
 			const status = readStatus(path.join(DIRS.async, asyncRunId));

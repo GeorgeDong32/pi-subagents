@@ -14,6 +14,7 @@ import {
 	typedVerifyOutput,
 	validateAcceptanceInput,
 } from "../../src/runs/shared/acceptance.ts";
+import { validateStructuredOutputValue } from "../../src/runs/shared/structured-output.ts";
 
 function tempGitRepo(): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typed-gate-"));
@@ -36,7 +37,7 @@ async function runGate(gate: unknown, cwd: string, extra: { artifactsDir?: strin
 		explicit: normalized.ok ? normalized.acceptance : undefined,
 		agentContract: { version: 1 },
 	});
-	return evaluateAcceptance({ acceptance, output: "done", cwd, reportOptional: true, ...extra });
+	return evaluateAcceptance({ acceptance, output: "done", cwd, reportOptional: true, validateValue: validateStructuredOutputValue, ...extra });
 }
 
 describe("gate object form", () => {
@@ -119,6 +120,36 @@ describe("typed gate output", () => {
 		const empty = await runGate({ command: printing(""), output: "json" }, cwd);
 		assert.equal(empty.status, "rejected");
 		assert.match(empty.verifyRuns[0]?.structuredOutputError ?? "", /printed nothing/);
+	});
+
+	it("parses stdout before env redaction, then redacts secrets in the exposed value", async () => {
+		const cwd = tempGitRepo();
+		const run = (stdout: string) => evaluateAcceptance({
+			acceptance: resolveEffectiveAcceptance({
+				agentName: "reviewer",
+				task: "Review the report.",
+				explicit: { level: "verified", verify: [{
+					id: "gate",
+					command: printing(stdout),
+					output: "json",
+					env: { KDE_FULL_SESSION: "true", GATE_TOKEN: "gate-secret-value", GATE_PASSWORD: "48213907", GATE_API_KEY: "12345678901234567890" },
+				}] },
+				agentContract: { version: 1 },
+			}),
+			output: "done",
+			cwd,
+			reportOptional: true,
+			validateValue: validateStructuredOutputValue,
+		});
+		const ledger = await run('{"output_exists":true,"note":"key gate-secret-value","pin":48213907,"long":12345678901234567890,"n":1.5}');
+		assert.equal(ledger.status, "verified");
+		assert.deepEqual(typedVerifyOutput(ledger), { value: { output_exists: true, note: "key [REDACTED]", pin: "[REDACTED]", long: "[REDACTED]", n: 1.5 } });
+		assert.doesNotMatch(ledger.verifyRuns[0]?.stdout ?? "", /gate-secret-value/);
+
+		const invalid = await run("token=gate-secret-value");
+		assert.equal(invalid.status, "rejected");
+		assert.match(invalid.verifyRuns[0]?.structuredOutputError ?? "", /not valid JSON/);
+		assert.doesNotMatch(invalid.verifyRuns[0]?.structuredOutputError ?? "", /gate-/);
 	});
 
 	it("leaves string gates and non-json verify commands untouched", async () => {

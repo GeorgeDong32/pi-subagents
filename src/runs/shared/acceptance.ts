@@ -25,9 +25,10 @@ import type {
 	SubagentRunMode,
 	ChildWatchdogProgress,
 } from "../../shared/types.ts";
+import { closedAcceptanceReportFences } from "../../shared/acceptance-report-fences.ts";
 import { unresolvedChildWatchdogBlockers } from "../../watchdog/child-status.ts";
 import { isAgentContract } from "./agent-contract.ts";
-import { validateStructuredOutputValue } from "./structured-output.ts";
+import type { validateStructuredOutputValue } from "./structured-output.ts";
 
 const LEVEL_RANK: Record<Exclude<AcceptanceLevel, "auto">, number> = {
 	none: 0,
@@ -805,12 +806,6 @@ function parseReportJson(body: string): unknown {
 	}
 }
 
-function fencedBlocks(output: string, tag: string): string[] {
-	return [...output.matchAll(new RegExp(`\`\`\`${tag}\\s*\\n([\\s\\S]*?)\`\`\``, "gi"))]
-		.map((match) => match[1]?.trim())
-		.filter((value): value is string => Boolean(value));
-}
-
 function parseAcceptanceReportBody(body: string): { report?: AcceptanceReport; errors: string[] } {
 	return validateAcceptanceReport(parseReportJson(body));
 }
@@ -824,12 +819,12 @@ interface AcceptanceReportParseResult {
 }
 
 function parseUnterminatedAcceptanceReportFence(output: string): AcceptanceReportParseResult {
-	const opener = /```acceptance[-_]report\b[^\n]*\n/gi.exec(output);
+	const opener = /(?:^|\n)[ \t]*`{3,}acceptance[-_]report\b[^\n]*/i.exec(output);
 	if (!opener) return {};
-	const bodyStart = opener.index + opener[0].length;
-	if (output.indexOf("```", bodyStart) !== -1) return {};
+	const body = output.slice(opener.index + opener[0].length).trim();
+	if (!body) return { error: "Failed to parse acceptance-report: Empty or unterminated acceptance-report fence.", malformed: true };
 	try {
-		const validation = validateAcceptanceReport(JSON.parse(output.slice(bodyStart).trim()) as unknown);
+		const validation = validateAcceptanceReport(JSON.parse(body) as unknown);
 		return validation.report
 			? { report: validation.report }
 			: { error: `Failed to parse acceptance-report: Invalid acceptance-report: ${validation.errors.join("; ")}`, malformed: true };
@@ -855,10 +850,17 @@ function parseGenericJsonAcceptanceReportBody(body: string): AcceptanceReportPar
 export const ACCEPTANCE_REPORT_NOT_FOUND = "Structured acceptance report not found.";
 
 export function parseAcceptanceReport(output: string): AcceptanceReportParseResult {
-	const explicitFencePresent = /```acceptance[-_]report\b/i.test(output);
-	const fenced = fencedBlocks(output, "acceptance[-_]report");
+	const genericBodies: string[] = [];
 	const parseErrors: string[] = [];
-	for (const body of fenced) {
+	for (const { explicit, body } of closedAcceptanceReportFences(output)) {
+		if (!explicit) {
+			genericBodies.push(body);
+			continue;
+		}
+		if (!body) {
+			parseErrors.push("Empty or unterminated acceptance-report fence.");
+			continue;
+		}
 		try {
 			const validation = parseAcceptanceReportBody(body);
 			if (validation.report) return { report: validation.report };
@@ -868,12 +870,9 @@ export function parseAcceptanceReport(output: string): AcceptanceReportParseResu
 		}
 	}
 	if (parseErrors.length > 0) return { error: `Failed to parse acceptance-report: ${parseErrors.join("; ")}`, malformed: true };
-	if (explicitFencePresent) {
-		const recovered = parseUnterminatedAcceptanceReportFence(output);
-		if (recovered.report || recovered.error) return recovered;
-		return { error: "Failed to parse acceptance-report: Empty or unterminated acceptance-report fence.", malformed: true };
-	}
-	for (const body of fencedBlocks(output, "(?:json|jsonc|json5)")) {
+	const recovered = parseUnterminatedAcceptanceReportFence(output);
+	if (recovered.report || recovered.error) return recovered;
+	for (const body of genericBodies) {
 		try {
 			const parsed = parseGenericJsonAcceptanceReportBody(body);
 			if (parsed.report) return { report: parsed.report };
@@ -932,26 +931,17 @@ function parseAcceptanceReportSources(
 }
 
 export function stripAcceptanceReport(output: string): string {
-	const trailingFencePattern = /\n?```(acceptance[-_]report|json|jsonc|json5)\s*\n([\s\S]*?)```\s*/gi;
-	let trailingFence: { index: number; tag: string; body: string } | undefined;
-	for (const match of output.matchAll(trailingFencePattern)) {
-		const end = (match.index ?? 0) + match[0].length;
-		if (output.slice(end).trim().length === 0 && match[1] && match[2]) {
-			trailingFence = { index: match.index ?? 0, tag: match[1].toLowerCase(), body: match[2] };
-		}
-	}
-	if (trailingFence) {
-		if (trailingFence.tag === "acceptance-report" || trailingFence.tag === "acceptance_report") return output.slice(0, trailingFence.index).trimEnd();
+	const trimmed = output.trimEnd();
+	for (const fence of closedAcceptanceReportFences(trimmed)) {
+		if (fence.end !== trimmed.length) continue;
+		if (fence.explicit) return trimmed.slice(0, fence.start).trimEnd();
 		try {
-			if (parseGenericJsonAcceptanceReportBody(trailingFence.body).report) return output.slice(0, trailingFence.index).trimEnd();
+			if (parseGenericJsonAcceptanceReportBody(fence.body).report) return trimmed.slice(0, fence.start).trimEnd();
 		} catch {
 			// Leave unrelated or malformed generic JSON fences visible.
 		}
 	}
-	return output
-		.replace(/\n?```acceptance[-_]report\s*\n[\s\S]*?```\s*$/i, "")
-		.replace(/\n?ACCEPTANCE_REPORT\s*:\s*\{[\s\S]*\}\s*$/i, "")
-		.trimEnd();
+	return trimmed.replace(/\n?ACCEPTANCE_REPORT\s*:\s*\{[\s\S]*\}\s*$/i, "").trimEnd();
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -1092,7 +1082,7 @@ function reportEvidenceStatus(report: AcceptanceReport, kind: AcceptanceEvidence
 		case "no-staged-files": return report.noStagedFiles === true ? "passed" : "failed";
 		case "diff-summary": return typeof report.diffSummary === "string" && report.diffSummary.trim().length > 0 ? "passed" : "failed";
 		case "review-findings": return isStringArray(report.reviewFindings) ? "passed" : "failed";
-		case "manual-notes": return Boolean((report.manualNotes ?? report.notes)?.trim()) ? "passed" : "failed";
+		case "manual-notes": return (report.manualNotes ?? report.notes)?.trim() ? "passed" : "failed";
 	}
 }
 
@@ -1161,7 +1151,7 @@ function effectiveVerifyEnv(env: Record<string, string> | undefined): Record<str
 	const inherited = Object.fromEntries(Object.entries(process.env).flatMap(([key, value]) => {
 		return typeof value === "string" ? [[key, value]] : [];
 	}));
-	return { ...inherited, ...(env ?? {}) };
+	return { ...inherited, ...env };
 }
 
 function verifyRedactionEnv(env: Record<string, string> | undefined): Record<string, string> {
@@ -1170,11 +1160,34 @@ function verifyRedactionEnv(env: Record<string, string> | undefined): Record<str
 	}));
 }
 
-function redactVerifyEnv(value: string, env: Record<string, string> | undefined): string {
+function verifySecrets(env: Record<string, string> | undefined): string[] {
+	return [...new Set(Object.values(verifyRedactionEnv(env)).filter(Boolean))].sort((left, right) => right.length - left.length);
+}
+
+function redactSecrets(value: string, secrets: readonly string[]): string {
 	let redacted = value;
-	const secrets = [...new Set(Object.values(verifyRedactionEnv(env)).filter(Boolean))].sort((left, right) => right.length - left.length);
 	for (const secret of secrets) redacted = redacted.replaceAll(secret, "[REDACTED]");
 	return redacted;
+}
+
+function redactVerifyEnv(value: string, env: Record<string, string> | undefined): string {
+	return redactSecrets(value, verifySecrets(env));
+}
+
+/** Numbers are matched on their source text: parsing rounds or respells them (12345678901234567890, 1.50), which would hide a secret. */
+function parseRedactedVerifyValue(text: string, secrets: readonly string[]): unknown {
+	return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+		if (typeof value === "string") return redactSecrets(value, secrets);
+		if (typeof value === "number" && secrets.length > 0) {
+			// Node 22+ and Bun pass the source text; without it, fail closed.
+			const source = context?.source;
+			return source !== undefined && redactSecrets(source, secrets) === source ? value : "[REDACTED]";
+		}
+		if (value && typeof value === "object" && !Array.isArray(value)) {
+			return Object.fromEntries(Object.entries(value).map(([key, item]) => [redactSecrets(key, secrets), item]));
+		}
+		return value;
+	});
 }
 
 function uniqueStrings(items: Array<string | undefined>): string[] {
@@ -1259,29 +1272,44 @@ const TYPED_VERIFY_OUTPUT_MAX_BYTES = 12_000;
  * A passing `output: "json"` command must print one JSON document on stdout.
  * The parsed value becomes the run's structured output; anything else turns
  * the passing run into a failed one so acceptance rejects rather than
- * silently dropping the verdict. Stdout is already bounded by trimOutput, so a
- * truncated document is detected by its marker instead of a parse guess.
+ * silently dropping the verdict. The raw stdout is parsed, because the stored
+ * stdout is redacted and redaction can hit JSON syntax (`true` in KDE_FULL_SESSION).
+ * The schema checks the raw value so a redacted string cannot fail a correct
+ * gate. Error messages quote parts of their input (a parse error quotes ~10
+ * chars, schema paths escape `/` and `~`), so each one is built from the
+ * redacted text or value, never the raw one.
  */
-async function applyTypedVerifyOutput(command: AcceptanceVerifyCommand, run: AcceptanceVerifyResult): Promise<void> {
+async function applyTypedVerifyOutput(command: AcceptanceVerifyCommand, run: AcceptanceVerifyResult, rawStdout: string, validateValue: typeof validateStructuredOutputValue): Promise<void> {
 	if (run.status !== "passed") return;
-	const stdout = run.stdout ?? "";
+	const secrets = verifySecrets(command.env);
+	const stdout = rawStdout.trim();
 	const fail = (message: string): void => {
 		run.status = "failed";
-		run.structuredOutputError = message;
+		run.structuredOutputError = redactSecrets(message, secrets);
 	};
-	if (!stdout.trim()) return fail("output: \"json\" command printed nothing on stdout.");
-	if (stdout.endsWith("...[truncated]")) return fail(`output: "json" stdout exceeded ${TYPED_VERIFY_OUTPUT_MAX_BYTES} characters and was truncated.`);
+	if (!stdout) return fail("output: \"json\" command printed nothing on stdout.");
+	if (stdout.length > TYPED_VERIFY_OUTPUT_MAX_BYTES) return fail(`output: "json" stdout exceeded ${TYPED_VERIFY_OUTPUT_MAX_BYTES} characters and was truncated.`);
 	let value: unknown;
 	try {
 		value = JSON.parse(stdout);
-	} catch (error) {
-		return fail(`output: "json" stdout is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+	} catch {
+		let reason = "parse failed";
+		try {
+			JSON.parse(redactSecrets(stdout, secrets));
+		} catch (error) {
+			reason = error instanceof Error ? error.message : String(error);
+		}
+		return fail(`output: "json" stdout is not valid JSON: ${reason}`);
 	}
+	const redactedValue = parseRedactedVerifyValue(stdout, secrets);
 	if (command.schema) {
-		const validation = await validateStructuredOutputValue(command.schema, value);
-		if (validation.status === "invalid") return fail(`output: "json" stdout does not match gate.schema: ${validation.message}`);
+		const validation = await validateValue(command.schema, value);
+		if (validation.status === "invalid") {
+			const redactedValidation = await validateValue(command.schema, redactedValue);
+			return fail(`output: "json" stdout does not match gate.schema${redactedValidation.status === "invalid" ? `: ${redactedValidation.message}` : "."}`);
+		}
 	}
-	run.structuredOutput = value;
+	run.structuredOutput = redactedValue;
 }
 
 /** The first typed verify result on a ledger, if any command produced one. */
@@ -1295,7 +1323,15 @@ async function runMemoizedVerifyCommand(command: AcceptanceVerifyCommand, defaul
 	abortMessage?: string;
 	artifactsDir?: string;
 	runId?: string;
-} = {}): Promise<AcceptanceVerifyResult> {
+	validateValue: typeof validateStructuredOutputValue;
+}): Promise<AcceptanceVerifyResult> {
+	// Typed gates read inputs (a report file, a log) that can change without
+	// the tracked tree changing, so their verdicts are never reused.
+	if (command.output === "json") {
+		const { run, rawStdout } = await runVerifyCommand(command, defaultCwd, options);
+		await applyTypedVerifyOutput(command, run, rawStdout, options.validateValue);
+		return run;
+	}
 	const cwd = command.cwd ? path.resolve(defaultCwd, command.cwd) : defaultCwd;
 	let workspaceState: VerifyWorkspaceState | undefined;
 	try {
@@ -1303,10 +1339,8 @@ async function runMemoizedVerifyCommand(command: AcceptanceVerifyCommand, defaul
 	} catch {
 		workspaceState = undefined;
 	}
-	// Typed gates read inputs (a report file, a log) that can change without
-	// the tracked tree changing, so their verdicts are never reused.
-	if (!workspaceState || !options.artifactsDir || !options.runId || command.output === "json") {
-		return runVerifyCommand(command, defaultCwd, options);
+	if (!workspaceState || !options.artifactsDir || !options.runId) {
+		return (await runVerifyCommand(command, defaultCwd, options)).run;
 	}
 	const envKeys = Object.keys(command.env ?? {}).sort();
 	const envHash = hash(JSON.stringify(Object.fromEntries(Object.entries(effectiveVerifyEnv(command.env)).sort(([left], [right]) => left.localeCompare(right)))));
@@ -1331,7 +1365,7 @@ async function runMemoizedVerifyCommand(command: AcceptanceVerifyCommand, defaul
 	} catch {
 		// A cache miss or unreadable artifact must not prevent host verification.
 	}
-	const result = await runVerifyCommand(command, defaultCwd, options);
+	const { run: result } = await runVerifyCommand(command, defaultCwd, options);
 	const evidenced: AcceptanceVerifyResult = { ...result, artifactPath, cacheKey, memoized: false, envKeys, envHash, workspaceState };
 	try {
 		fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
@@ -1397,7 +1431,8 @@ export function quoteExecutableForShell(command: string, platform: string = proc
 	return command;
 }
 
-function runVerifyCommand(command: AcceptanceVerifyCommand, defaultCwd: string, options: { signal?: AbortSignal; abortMessage?: string } = {}): Promise<AcceptanceVerifyResult> {
+/** `rawStdout` is unredacted and never stored; only typed output parsing reads it. */
+function runVerifyCommand(command: AcceptanceVerifyCommand, defaultCwd: string, options: { signal?: AbortSignal; abortMessage?: string } = {}): Promise<{ run: AcceptanceVerifyResult; rawStdout: string }> {
 	return new Promise((resolve) => {
 		const startedAt = Date.now();
 		const cwd = command.cwd ? path.resolve(defaultCwd, command.cwd) : defaultCwd;
@@ -1420,11 +1455,14 @@ function runVerifyCommand(command: AcceptanceVerifyCommand, defaultCwd: string, 
 			if (hardKill) clearTimeout(hardKill);
 			options.signal?.removeEventListener("abort", abortVerification);
 			resolve({
-				id: command.id,
-				command: command.command,
-				cwd,
-				durationMs: Date.now() - startedAt,
-				...result,
+				run: {
+					id: command.id,
+					command: command.command,
+					cwd,
+					durationMs: Date.now() - startedAt,
+					...result,
+				},
+				rawStdout: stdout,
 			});
 		};
 		const abortVerification = () => {
@@ -1495,6 +1533,7 @@ export async function evaluateAcceptance(input: {
 	artifactsDir?: string;
 	runId?: string;
 	watchdog?: ChildWatchdogProgress;
+	validateValue: typeof validateStructuredOutputValue;
 }): Promise<AcceptanceLedger> {
 	const acceptance = input.acceptance;
 	const initialStatus = acceptance.level === "none" ? "not-required" : "claimed";
@@ -1582,8 +1621,8 @@ export async function evaluateAcceptance(input: {
 					abortMessage: input.abortMessage,
 					artifactsDir: input.artifactsDir,
 					runId: input.runId,
+					validateValue: input.validateValue,
 				});
-				if (command.output === "json") await applyTypedVerifyOutput(command, run);
 				ledger.verifyRuns.push(run);
 				if (input.signal?.aborted) break;
 			}

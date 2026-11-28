@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import fsDefault from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { waitForSubagents } from "../../src/runs/background/subagent-wait.ts";
-import { registerWaitTool } from "../../src/runs/background/wait-tool.ts";
+import { createWaitExecute } from "../../src/runs/background/wait-tool.ts";
 import { createWaitSubscriptionManager } from "../../src/runs/background/wait-subscriptions.ts";
 import { recordWaitCompletion } from "../../src/runs/background/wait-completions.ts";
 import { inspectSubagentStatus } from "../../src/runs/background/run-status.ts";
 import { createRunFanoutBudget } from "../../src/runs/shared/run-fanout-budget.ts";
-import { SUBAGENT_ASYNC_COMPLETE_EVENT, type IntercomEventBus, type SubagentState } from "../../src/shared/types.ts";
+import { SUBAGENT_ASYNC_COMPLETE_EVENT, type IntercomEventBus, type SubagentState, type WaitSubscriptionRecord } from "../../src/shared/types.ts";
+import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
+import { writeFileCreatingDir } from "../support/helpers.ts";
 
 function writeStatus(asyncRoot: string, runId: string, state: string, extra: object = {}): void {
 	const dir = path.join(asyncRoot, runId);
@@ -27,7 +32,7 @@ function writeStatus(asyncRoot: string, runId: string, state: string, extra: obj
 }
 
 function writeRecoveryDescriptor(asyncRoot: string, runId: string, agent: string, sessionFile: string, cwd: string): void {
-	fs.writeFileSync(path.join(asyncRoot, runId, "recovery-descriptor.json"), JSON.stringify({
+	writeFileCreatingDir(recoveryDescriptorPath(asyncRoot, runId), JSON.stringify({
 		version: 1,
 		sourceRunId: runId,
 		agent,
@@ -76,6 +81,59 @@ class TestBus implements IntercomEventBus {
 	}
 }
 
+const DEAD_PID = 999_999;
+
+function claimName(token: string, replacedOwnerId: string, generation: number): string {
+	return `${token}.claim-${createHash("sha256").update(replacedOwnerId).digest("hex").slice(0, 16)}.${generation}`;
+}
+
+/** A session-a wait armed by "owner-a", whose process is dead; `open` starts another Pi process on the session. */
+function deadOwnerFixture(prefix: string, now: () => number = Date.now) {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	const asyncRoot = path.join(root, "runs");
+	const resultsDir = path.join(root, "results");
+	const subscriptionsDir = path.join(root, "subscriptions");
+	const sent: string[] = [];
+	const managers: Array<{ dispose(): void }> = [];
+	let deadPidReused = false;
+	const open = (ownerId: string) => {
+		const state = makeState();
+		state.completionOwnerId = ownerId;
+		const manager = createWaitSubscriptionManager({
+			events: new TestBus(),
+			sendMessage(message: { content?: unknown }) { sent.push(`${ownerId}: ${String(message.content)}`); },
+		} as never, state, {
+			asyncDirRoot: asyncRoot, resultsDir, subscriptionsDir, pollIntervalMs: 60_000, now,
+			kill: (pid: number) => {
+				if (pid === DEAD_PID && !deadPidReused) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+				return true;
+			},
+		});
+		managers.push(manager);
+		return { manager, state };
+	};
+	writeStatus(asyncRoot, "run-takeover", "running", { sessionId: "session-a", pid: process.pid });
+	const armer = open("owner-a");
+	const { token } = armer.manager.arm({ targetKind: "async", runId: "run-takeover", requestedId: "run-takeover", timeoutMs: 30_000 });
+	armer.manager.dispose();
+	const recordPath = path.join(subscriptionsDir, `${token}.json`);
+	const record = JSON.parse(fs.readFileSync(recordPath, "utf-8")) as WaitSubscriptionRecord;
+	assert.equal(record.completionOwnerProcess?.pid, process.pid);
+	fs.writeFileSync(recordPath, JSON.stringify({ ...record, completionOwnerProcess: { pid: DEAD_PID } }), "utf-8");
+	return {
+		subscriptionsDir, token, recordPath, sent, open,
+		claimPath: (replacedOwnerId: string, generation: number) => path.join(subscriptionsDir, claimName(token, replacedOwnerId, generation)),
+		recordOwner: () => (JSON.parse(fs.readFileSync(recordPath, "utf-8")) as WaitSubscriptionRecord).completionOwnerId,
+		complete: () => writeStatus(asyncRoot, "run-takeover", "complete", { sessionId: "session-a" }),
+		/** The OS hands the dead owner's pid to an unrelated live process. */
+		reusePid: () => { deadPidReused = true; },
+		dispose: () => {
+			for (const manager of managers) manager.dispose();
+			fs.rmSync(root, { recursive: true, force: true });
+		},
+	};
+}
+
 function textOf(result: { content: Array<{ type: string; text?: string }> }): string {
 	return result.content.map((entry) => entry.text ?? "").join("");
 }
@@ -107,7 +165,7 @@ describe("non-blocking wait subscriptions", () => {
 		}
 	});
 
-	it("registers bg_wait and rejects non-blocking subscriptions from headless tool calls", async () => {
+	it("rejects non-blocking subscriptions from headless wait calls", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-subscribe-headless-"));
 		try {
 			const state = makeState();
@@ -119,17 +177,14 @@ describe("non-blocking wait subscriptions", () => {
 				updatedAt: Date.now(),
 				children: [{ agent: "worker", index: 0, status: "detached" }],
 			}]]);
-			const registered: Array<{ name: string; description: string; execute: (...args: unknown[]) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }> }> = [];
-			registerWaitTool({
+			const wait = createWaitExecute({
 				events: new TestBus(),
 				on() {},
-				registerTool(value: unknown) { registered.push(value as typeof registered[number]); },
-			} as never, state, true, {
+			} as never, state, {
 				arm() { throw new Error("headless calls must not arm subscriptions"); },
 			});
-			assert.deepEqual(registered.map((entry) => entry.name), ["bg_wait"]);
 			await assert.rejects(
-				registered[0]!.execute("wait", { id: "run-headless", nonBlocking: true }, undefined, undefined, { hasUI: false }),
+				wait("wait", { id: "run-headless", nonBlocking: true }, undefined, undefined, { hasUI: false } as never),
 				/long-lived interactive subagent runtime/,
 			);
 		} finally {
@@ -137,16 +192,7 @@ describe("non-blocking wait subscriptions", () => {
 		}
 	});
 
-	it("tells the root session that async runs wake it natively and a child to collect its descendants", () => {
-		const descriptions: string[] = [];
-		const pi = { events: new TestBus(), on() {}, registerTool(value: { description: string }) { descriptions.push(value.description); } } as never;
-		registerWaitTool(pi, makeState(), true);
-		registerWaitTool(pi, makeState(), true, undefined, undefined, { nestedRootRunId: "root" });
-		assert.match(descriptions[0]!, /async subagent runs already wake this session natively/);
-		assert.match(descriptions[1]!, /no native completion notifier: use blocking bg_wait to collect your owned descendants/);
-	});
-
-	it("ends a blocking bg_wait when the user sends a message while the agent is busy", async () => {
+	it("ends a blocking wait when the user sends a message while the agent is busy", async () => {
 		const state = makeState();
 		state.foregroundRuns = new Map([["run-live", {
 			runId: "run-live",
@@ -156,19 +202,16 @@ describe("non-blocking wait subscriptions", () => {
 			updatedAt: Date.now(),
 			children: [{ agent: "worker", index: 0, status: "detached" }],
 		}]]);
-		type WaitResult = { isError?: boolean; details: { wait?: { reason: string; activeRunIds: string[] } } };
-		const registered: Array<{ execute: (...args: unknown[]) => Promise<WaitResult> }> = [];
 		const inputHandlers: Array<(event: { source: string; streamingBehavior?: string }) => void> = [];
 		const sendInput = (event: { source: string; streamingBehavior?: string }) => {
 			for (const handler of inputHandlers) handler(event);
 		};
-		registerWaitTool({
+		const wait = createWaitExecute({
 			events: new TestBus(),
 			on(event: string, handler: typeof inputHandlers[number]) { if (event === "input") inputHandlers.push(handler); },
-			registerTool(value: unknown) { registered.push(value as typeof registered[number]); },
-		} as never, state, true);
+		} as never, state);
 
-		const pending = registered[0]!.execute("wait", { id: "run-live", timeoutMs: 60_000 }, undefined, undefined, { hasUI: true });
+		const pending = wait("wait", { id: "run-live", timeoutMs: 60_000 }, undefined, undefined, { hasUI: true } as never);
 		sendInput({ source: "extension", streamingBehavior: "steer" });
 		sendInput({ source: "interactive" });
 		const early = await Promise.race([pending.then(() => "settled"), new Promise((resolve) => setTimeout(() => resolve("pending"), 300))]);
@@ -265,6 +308,207 @@ describe("non-blocking wait subscriptions", () => {
 		}
 	});
 
+	it("leaves a same-session subscription to the process that armed it", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-subscribe-shared-session-"));
+		const asyncRoot = path.join(root, "runs");
+		const resultsDir = path.join(root, "results");
+		const subscriptionsDir = path.join(root, "subscriptions");
+		const armed: string[] = [];
+		const foreign: string[] = [];
+		const armerState = makeState();
+		armerState.completionOwnerId = "owner-a";
+		const foreignState = makeState();
+		foreignState.completionOwnerId = "owner-b";
+		const armer = createWaitSubscriptionManager({
+			events: new TestBus(),
+			sendMessage(message: { content?: unknown }) { armed.push(String(message.content)); },
+		} as never, armerState, { asyncDirRoot: asyncRoot, resultsDir, subscriptionsDir, pollIntervalMs: 60_000 });
+		const other = createWaitSubscriptionManager({
+			events: new TestBus(),
+			sendMessage(message: { content?: unknown }) { foreign.push(String(message.content)); },
+		} as never, foreignState, { asyncDirRoot: asyncRoot, resultsDir, subscriptionsDir, pollIntervalMs: 60_000 });
+		try {
+			writeStatus(asyncRoot, "run-shared", "running", { sessionId: "session-a", pid: 999_999 });
+			const registration = armer.arm({ targetKind: "async", runId: "run-shared", requestedId: "run-shared", timeoutMs: 30_000 });
+
+			// A second Pi process opens the same session on another branch while the armer is alive.
+			other.restore();
+			assert.equal(foreignState.waitSubscriptions?.size ?? 0, 0, "a live owner keeps its subscription private to its process");
+
+			writeStatus(asyncRoot, "run-shared", "complete", { sessionId: "session-a" });
+			other.restore();
+			other.reconcile();
+			assert.deepEqual(foreign, [], "the other process must not deliver the owner's completion wake");
+			assert.equal(fs.existsSync(path.join(subscriptionsDir, `${registration.token}.json`)), true);
+
+			armer.reconcile();
+			assert.match(armed[0] ?? "", /run run-shared: completed/);
+		} finally {
+			armer.dispose();
+			other.dispose();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("hands a dead owner's subscription to the first process that restores it, not to a later one", () => {
+		const fixture = deadOwnerFixture("pi-wait-subscribe-shared-session-exit-");
+		try {
+			const next = fixture.open("owner-b");
+			const other = fixture.open("owner-c");
+			next.manager.restore();
+			other.manager.restore();
+			assert.equal(next.state.waitSubscriptions?.has(fixture.token), true);
+			assert.equal(other.state.waitSubscriptions?.has(fixture.token) ?? false, false, "the live adopter keeps the subscription");
+			assert.equal(fixture.recordOwner(), "owner-b");
+			assert.deepEqual(fixture.sent, []);
+
+			fixture.complete();
+			other.manager.reconcile();
+			assert.deepEqual(fixture.sent, []);
+			next.manager.reconcile();
+
+			assert.equal(fixture.sent.length, 1);
+			assert.match(fixture.sent[0] ?? "", /^owner-b: .*run run-takeover: completed/s);
+			assert.equal(next.state.waitSubscriptions?.has(fixture.token), false);
+			assert.equal(other.state.waitSubscriptions?.has(fixture.token), false);
+			assert.deepEqual(fs.readdirSync(fixture.subscriptionsDir), [], "settling removes the record and its claim");
+		} finally {
+			fixture.dispose();
+		}
+	});
+
+	it("does not take a dead owner's subscription while its latest claimant is alive", () => {
+		const fixture = deadOwnerFixture("pi-wait-subscribe-claimed-");
+		try {
+			const recordBytes = fs.readFileSync(fixture.recordPath, "utf-8");
+			// "owner-b" is alive and has claimed the takeover from owner-a, but has not rewritten the record yet.
+			const claimPath = fixture.claimPath("owner-a", 1);
+			const claimBytes = JSON.stringify({ ownerId: "owner-b", process: { pid: process.pid } });
+			fs.writeFileSync(claimPath, claimBytes, "utf-8");
+
+			const later = fixture.open("owner-c");
+			later.manager.restore();
+
+			assert.equal(later.state.waitSubscriptions?.has(fixture.token), false);
+			assert.equal(fs.readFileSync(fixture.recordPath, "utf-8"), recordBytes);
+			assert.equal(fs.readFileSync(claimPath, "utf-8"), claimBytes);
+			assert.deepEqual(fs.readdirSync(fixture.subscriptionsDir).sort(), [path.basename(claimPath), `${fixture.token}.json`].sort());
+		} finally {
+			fixture.dispose();
+		}
+	});
+
+	it("takes over a dead owner's subscription when its latest claimant died before rewriting it", () => {
+		const fixture = deadOwnerFixture("pi-wait-subscribe-dead-claimant-");
+		try {
+			fs.writeFileSync(fixture.claimPath("owner-a", 1), JSON.stringify({ ownerId: "owner-b", process: { pid: DEAD_PID } }), "utf-8");
+
+			const later = fixture.open("owner-c");
+			later.manager.restore();
+			assert.equal(later.state.waitSubscriptions?.has(fixture.token), true);
+			assert.equal(fixture.recordOwner(), "owner-c");
+		} finally {
+			fixture.dispose();
+		}
+	});
+
+	it("releases the claim when a takeover cannot rewrite the record, so the next process takes over", (t) => {
+		const fixture = deadOwnerFixture("pi-wait-subscribe-claim-write-failure-");
+		try {
+			const recordBytes = fs.readFileSync(fixture.recordPath, "utf-8");
+			const failing = fixture.open("owner-b");
+			const rename = fsDefault.renameSync;
+			t.mock.method(fsDefault, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+				if (to === fixture.recordPath) throw Object.assign(new Error("injected write failure"), { code: "EIO" });
+				return rename(from, to);
+			});
+			syncBuiltinESMExports();
+			try {
+				failing.manager.restore();
+			} finally {
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+			}
+			assert.equal(failing.state.waitSubscriptions?.has(fixture.token), false);
+			assert.equal(fs.readFileSync(fixture.recordPath, "utf-8"), recordBytes);
+			assert.deepEqual(fs.readdirSync(fixture.subscriptionsDir), [`${fixture.token}.json`], "no claim is left behind");
+
+			// owner-b is still alive; owner-c takes over.
+			const later = fixture.open("owner-c");
+			later.manager.restore();
+			assert.equal(later.state.waitSubscriptions?.has(fixture.token), true);
+			assert.equal(fixture.recordOwner(), "owner-c");
+		} finally {
+			fixture.dispose();
+		}
+	});
+
+	it("does not recreate a settled subscription for a process that read it before the settle", (t) => {
+		const fixture = deadOwnerFixture("pi-wait-subscribe-stale-claimer-");
+		try {
+			const staleBytes = fs.readFileSync(fixture.recordPath, "utf-8");
+			const first = fixture.open("owner-b");
+			first.manager.restore();
+			fixture.complete();
+			first.manager.reconcile();
+			assert.equal(fixture.sent.length, 1);
+			assert.deepEqual(fs.readdirSync(fixture.subscriptionsDir), []);
+
+			// owner-c listed the directory and read the record before owner-b settled it:
+			// it sees the old owner-a record until it has created a claim, then real reads.
+			const readdir = fsDefault.readdirSync;
+			const readFile = fsDefault.readFileSync;
+			const recordFile = `${fixture.token}.json`;
+			const claimed = () => readdir(fixture.subscriptionsDir).some((file) => file.startsWith(`${fixture.token}.claim-`));
+			t.mock.method(fsDefault, "readdirSync", (dir: fs.PathLike, ...rest: unknown[]) => {
+				const files = (readdir as (...args: unknown[]) => string[])(dir, ...rest);
+				return dir === fixture.subscriptionsDir && !files.includes(recordFile) ? [...files, recordFile] : files;
+			});
+			t.mock.method(fsDefault, "readFileSync", (file: fs.PathOrFileDescriptor, ...rest: unknown[]) => (
+				file === fixture.recordPath && !claimed() ? staleBytes : (readFile as (...args: unknown[]) => unknown)(file, ...rest)
+			));
+			syncBuiltinESMExports();
+			const later = fixture.open("owner-c");
+			try {
+				later.manager.restore();
+			} finally {
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+			}
+
+			assert.equal(later.state.waitSubscriptions?.has(fixture.token), false);
+			assert.deepEqual(fs.readdirSync(fixture.subscriptionsDir), [], "no record or claim reappears");
+			later.manager.reconcile();
+			assert.equal(fixture.sent.length, 1);
+		} finally {
+			fixture.dispose();
+		}
+	});
+
+	it("keeps a subscription taken from a dead owner across a reload after that pid is reused", () => {
+		let clock = Date.now();
+		const fixture = deadOwnerFixture("pi-wait-subscribe-pid-reuse-", () => clock);
+		try {
+			const first = fixture.open("owner-b");
+			first.manager.restore();
+			assert.equal(first.state.waitSubscriptions?.has(fixture.token), true);
+
+			// /reload builds a new manager with the same completion owner after the dead owner's pid was reused.
+			fixture.reusePid();
+			first.manager.dispose();
+			const reloaded = fixture.open("owner-b");
+			reloaded.manager.restore();
+			assert.equal(reloaded.state.waitSubscriptions?.has(fixture.token), true, "the reloaded process still owns the subscription");
+			clock += 60_000;
+			reloaded.manager.reconcile();
+
+			assert.match(fixture.sent[0] ?? "", /^owner-b: .*timed out/s);
+			assert.deepEqual(fs.readdirSync(fixture.subscriptionsDir), []);
+		} finally {
+			fixture.dispose();
+		}
+	});
+
 	it("tells the parent to revive the failed child before replacing resumable async runs", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-subscribe-revive-first-"));
 		const asyncRoot = path.join(root, "runs");
@@ -329,7 +573,7 @@ describe("non-blocking wait subscriptions", () => {
 
 			const message = sent[0] ?? "";
 			assert.match(message, /Reply to the supervisor request first/);
-			assert.match(message, /wait with bg_wait/);
+			assert.match(message, /wait with subagent\(\{ action: "wait", id: /);
 			assert.match(message, /do not resume or launch a replacement/);
 			assert.doesNotMatch(message, /Resume-first/);
 		} finally {
@@ -428,7 +672,10 @@ describe("non-blocking wait subscriptions", () => {
 			assert.equal(sent.length, 0);
 			assert.equal(state.waitSubscriptions?.has(registration.token), true);
 
+			// settle() only delivers from the process that removes the record, so put the record
+			// back before the retry. Losing the race means another process already delivered it.
 			fs.rmdirSync(file);
+			fs.writeFileSync(file, JSON.stringify(registration), "utf-8");
 			manager.reconcile();
 			assert.match(sent[0] ?? "", /could not be reconciled/);
 			assert.equal(sent.length, 1);
@@ -527,13 +774,15 @@ describe("wait subscriptions armed by another session", () => {
 			now: () => now,
 		});
 		try {
-			armer.arm({ targetKind: "async", runId: "run-orphan", requestedId: "run-orphan", timeoutMs: 100 });
+			const { token } = armer.arm({ targetKind: "async", runId: "run-orphan", requestedId: "run-orphan", timeoutMs: 100 });
 			assert.equal(subscriptionFiles(subscriptionsDir).length, 1);
 			armer.dispose();
+			// A takeover claim and the temp file of a claim create that crashed.
+			const claim = path.join(subscriptionsDir, claimName(token, "owner-x", 1));
+			fs.writeFileSync(claim, JSON.stringify({ ownerId: "owner-y", process: { pid: DEAD_PID } }), "utf-8");
+			fs.writeFileSync(`${claim}.123.abc.tmp`, "", "utf-8");
 
-			// A different session starts well after the record expired. Before this
-			// swept, the file was never loaded, never reconciled and never timed
-			// out, so it stayed on disk forever.
+			// A different session starts well after the record expired.
 			now = 1_101 + 86400000;
 			const other = makeState("session-b");
 			const restarted = createWaitSubscriptionManager(pi as never, other, {
@@ -543,7 +792,7 @@ describe("wait subscriptions armed by another session", () => {
 			});
 			try {
 				restarted.restore();
-				assert.deepEqual(subscriptionFiles(subscriptionsDir), [], "expired foreign record is removed");
+				assert.deepEqual(fs.readdirSync(subscriptionsDir), [], "expired foreign record and its claims are removed");
 				assert.equal(sent.length, 0, "no wake is delivered to the wrong session");
 			} finally {
 				restarted.dispose();

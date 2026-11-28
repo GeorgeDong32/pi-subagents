@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Message, Usage as PiUsage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, StopReason, Usage as PiUsage } from "@earendil-works/pi-ai";
+import { closedAcceptanceReportFences } from "./acceptance-report-fences.ts";
 import { previewDisplayText, sanitizeDisplayText, truncateDisplayText } from "./display-text.ts";
 import { formatToolCall } from "./formatters.ts";
 import type { AgentProgress, AsyncStatus, Details, DisplayItem, ErrorInfo, NestedRunSummary, SingleResult, ToolCallSummary, Usage } from "./types.ts";
@@ -134,9 +135,15 @@ function isNotFoundError(error: unknown): boolean {
 		&& (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-/**
- * Read async job status from disk (with mtime-based caching)
- */
+/** A `readStatus(asyncDir)` error caused by permissions on that run's own status file, which says nothing about whether its runner is alive. */
+export function isStatusAccessError(error: unknown, asyncDir: string): boolean {
+	const code = ((error as Error | undefined)?.cause as NodeJS.ErrnoException | undefined)?.code;
+	if (code !== "EACCES" && code !== "EPERM") return false;
+	const message = error instanceof Error ? error.message : "";
+	const quotedPath = `'${path.join(asyncDir, "status.json")}':`;
+	return message.startsWith(`Failed to inspect async status file ${quotedPath}`) || message.startsWith(`Failed to read async status file ${quotedPath}`);
+}
+
 export function readStatus(asyncDir: string): AsyncStatus | null {
 	if (Buffer.byteLength(path.basename(asyncDir), "utf-8") > 255) {
 		return null;
@@ -286,9 +293,8 @@ export function getFinalOutput(messages: Message[]): string {
 			const text = stripPiTurnTimingFooter(part.text);
 			if (text.trim().length === 0) continue;
 			validTextParts.push(text);
-			if (/```acceptance[-_]report\s*\n[\s\S]*?```/i.test(text)) return messageText;
-			for (const match of text.matchAll(/```(?:json|jsonc|json5)\s*\n([\s\S]*?)```/gi)) {
-				const body = match[1] ?? "";
+			for (const { explicit, body } of closedAcceptanceReportFences(text)) {
+				if (explicit) return messageText;
 				if (/"(?:criteriaSatisfied|criteria_satisfied)"/.test(body) && /"(?:changedFiles|changed_files|testsAddedOrUpdated|tests_added_or_updated|commandsRun|commands_run|validationOutput|validation_output|residualRisks|residual_risks|noStagedFiles|no_staged_files|diffSummary|diff_summary|reviewFindings|review_findings|manualNotes|manual_notes)"/.test(body)) {
 					return messageText;
 				}
@@ -303,9 +309,12 @@ export function getSingleResultOutput(result: Pick<SingleResult, "finalOutput" |
 	return result.finalOutput ?? getFinalOutput(result.messages ?? []);
 }
 
-/**
- * Extract display items (text and tool calls) from messages
- */
+export const TRUNCATED_RESPONSE_ERROR = "Response was truncated: the model reached its maximum output length.";
+
+export function getTerminalAssistantStopReason(messages: Message[]): StopReason | undefined {
+	return messages.findLast((message): message is AssistantMessage => message.role === "assistant")?.stopReason;
+}
+
 export function getDisplayItems(messages: Message[] | undefined): DisplayItem[] {
 	if (!messages || messages.length === 0) return [];
 	const items: DisplayItem[] = [];
@@ -398,7 +407,6 @@ function addNestedCost(total: NonNullable<Details["totalCost"]>, children: Neste
 	}
 }
 
-/** Sum input tokens, output tokens, and cost across a set of SingleResults. */
 export function sumResultsCost(results: SingleResult[]): NonNullable<Details["totalCost"]> {
 	const total = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 	for (const result of results) {
@@ -449,7 +457,6 @@ export const MAX_STREAMED_RECENT_TOOLS = 32;
 export const MAX_STREAMED_TOOL_CALLS = 64;
 export const MAX_STREAMED_OUTPUT_LINE_CHARS = 2000;
 
-/** Keep only the most recent tool-history entries in a streamed snapshot. */
 export function boundStreamedRecentTools(recentTools: AgentProgress["recentTools"]): AgentProgress["recentTools"] {
 	return recentTools.slice(-MAX_STREAMED_RECENT_TOOLS).map((tool) => ({ ...tool }));
 }
@@ -544,9 +551,6 @@ export function detectSubagentError(messages: Message[]): ErrorInfo {
 	return { hasError: false };
 }
 
-/**
- * Extract a preview of tool arguments for display
- */
 export function extractToolArgsPreview(args: Record<string, unknown>): string {
 	const stringifyPreviewValue = (value: unknown): string | undefined => {
 		if (typeof value === "string" && value.trim().length > 0) return sanitizeDisplayText(value);
@@ -592,28 +596,20 @@ export function extractToolArgsPreview(args: Record<string, unknown>): string {
 	return "";
 }
 
-/**
- * Extract text content from various message content formats
- */
 export function extractTextFromContent(content: unknown): string {
 	if (!content) return "";
-	// Handle string content directly
 	if (typeof content === "string") return content;
-	// Handle array content
 	if (!Array.isArray(content)) return "";
 	const texts: string[] = [];
 	for (const part of content) {
 		if (part && typeof part === "object") {
-			// Handle { type: "text", text: "..." }
 			if ("type" in part && part.type === "text" && "text" in part) {
 				texts.push(String(part.text));
 			}
-			// Handle { type: "tool_result", content: "..." }
 			else if ("type" in part && part.type === "tool_result" && "content" in part) {
 				const inner = extractTextFromContent(part.content);
 				if (inner) texts.push(inner);
 			}
-			// Handle { text: "..." } without type
 			else if ("text" in part) {
 				texts.push(String(part.text));
 			}
@@ -621,9 +617,5 @@ export function extractTextFromContent(content: unknown): string {
 	}
 	return texts.join("\n");
 }
-
-// ============================================================================
-// Concurrency Utilities
-// ============================================================================
 
 export { mapConcurrent } from "../runs/shared/parallel-utils.ts";

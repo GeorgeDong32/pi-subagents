@@ -103,11 +103,16 @@ interface MinimalCtx {
 	sessionManager: {
 		getSessionId: () => string;
 		getSessionFile: () => string | null;
+		buildContextEntries: () => unknown[];
 	};
 	modelRegistry: {
 		getAvailable: () => Array<{ provider: string; id: string }>;
 	};
 	model?: { provider: string; id?: string };
+}
+
+export function guideTaughtEntries(): unknown[] {
+	return [{ type: "message", message: { role: "toolResult", details: { taught: ["guide"] } } }];
 }
 
 export function makeMinimalCtx(cwd: string): MinimalCtx {
@@ -118,6 +123,7 @@ export function makeMinimalCtx(cwd: string): MinimalCtx {
 		sessionManager: {
 			getSessionId: () => "session-123",
 			getSessionFile: () => null,
+			buildContextEntries: guideTaughtEntries,
 		},
 		modelRegistry: {
 			getAvailable: () => [],
@@ -126,7 +132,6 @@ export function makeMinimalCtx(cwd: string): MinimalCtx {
 }
 
 /**
- * Try to dynamically import a module.
  * - Bare specifiers are imported as-is.
  * - Relative paths (e.g., "./src/shared/utils.ts") are resolved from the project root.
  *
@@ -245,3 +250,9 @@ export const events = {
 		};
 	},
 };
+
+/** Writes a file, creating its folder; recovery descriptors live in a launch folder outside the run folder. */
+export function writeFileCreatingDir(filePath: string, data: string, encoding: BufferEncoding = "utf-8"): void {
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	fs.writeFileSync(filePath, data, encoding);
+}

@@ -1,7 +1,3 @@
-/**
- * Type definitions for the subagent extension
- */
-
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
@@ -22,10 +18,6 @@ import type { RequiredChildExtensionSnapshot } from "./required-child-extensions
 import type { RecordedPid } from "../runs/background/stale-run-reconciler.ts";
 import type { WorkflowStopCause } from "../workflows/workflow-stop-cause.ts";
 
-// ============================================================================
-// Basic Types
-// ============================================================================
-
 export interface MaxOutputConfig {
 	bytes?: number;
 	lines?: number;
@@ -36,6 +28,12 @@ export type OutputMode = "inline" | "file-only";
 export type AcceptanceRole = "read-only" | "writer";
 
 export type JsonSchemaObject = Record<string, unknown>;
+
+export function assertJsonSchemaObject(schema: unknown, label = "outputSchema"): asserts schema is JsonSchemaObject {
+	if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+		throw new Error(`${label} must be a JSON Schema object.`);
+	}
+}
 
 export interface ChainOutputMapEntry {
 	text: string;
@@ -206,6 +204,11 @@ export interface WorkflowChildSummary {
 		agent?: string;
 		/** Human-readable display name for the child session, when derived at launch. */
 		sessionName?: string;
+		/**
+		 * The child's session file, once its launch resolved one. The file may not exist until the
+		 * child writes its first entry; a host can follow it to show the child's transcript live.
+		 */
+		sessionFile?: string;
 		model?: string;
 		thinking?: string;
 		/** Present only while a synchronous foreground child is running. */
@@ -347,6 +350,7 @@ export interface ResolvedControlConfig {
 	failedToolAttemptsBeforeAttention: number;
 	notifyOn: ControlEventType[];
 	notifyChannels: ControlNotificationChannel[];
+	checkInAfterMs?: number;
 }
 
 /**
@@ -368,14 +372,6 @@ export interface CompletionBatchConfig {
 	stragglerWindowMs?: number;
 }
 
-export interface WaitToolConfigObject {
-	enabled?: boolean;
-	/** Default blocking window for bg_wait calls that omit timeoutMs. */
-	defaultTimeoutMs?: number;
-}
-
-export type WaitToolConfig = boolean | WaitToolConfigObject;
-
 export interface ControlEvent {
 	type: ControlEventType;
 	from?: ActivityState;
@@ -387,7 +383,7 @@ export interface ControlEvent {
 	nestedRunId?: string;
 	nestingPath?: NestedRunAddress["path"];
 	message: string;
-	reason?: "idle" | "active_long_running" | "tool_failures" | "supervisor_request" | "time_threshold" | "turn_threshold" | "token_threshold" | "tool_open_threshold";
+	reason?: "idle" | "active_long_running" | "tool_failures" | "supervisor_request" | "time_threshold" | "turn_threshold" | "token_threshold" | "tool_open_threshold" | "check_in";
 	turns?: number;
 	tokens?: number;
 	toolCount?: number;
@@ -471,6 +467,8 @@ export interface ParallelHandoffCleanupTask {
 	naming?: WorktreeNaming;
 	worktreeRemoved: boolean;
 	branchRemoved: boolean;
+	/** Tip of a branch cleanup kept because no other branch, remote branch, or tag holds its commits. */
+	keptBranchTip?: string;
 	preserved?: boolean;
 	reason?: string;
 	errors?: string[];
@@ -537,6 +535,7 @@ export interface ParallelHandoffReference {
 	childCount: number;
 	changedPatches: number;
 	cleanupState: "complete" | "partial";
+	keptBranches?: Array<{ branch: string; tip: string }>;
 	cleanupEligibility?: CleanupEligibility;
 }
 
@@ -748,6 +747,8 @@ export interface ScheduleOrigin {
 export type SteeringActionState = "delivered" | "scheduled" | "pending" | "partial" | "recovered" | "failed";
 export type SteeringTargetState = "scheduled" | "pending" | "routed" | "queued" | "delivered" | "late" | "failed" | "recovered";
 
+export type SteeringFailureKind = "rejected" | "unconsumed";
+
 export interface SteeringTargetStatus {
 	index: number;
 	state: SteeringTargetState;
@@ -756,6 +757,7 @@ export interface SteeringTargetStatus {
 	lateDeliveredAt?: number;
 	failedAt?: number;
 	recoveredAt?: number;
+	failureKind?: SteeringFailureKind;
 	reason?: string;
 	replacementRunId?: string;
 }
@@ -783,6 +785,7 @@ export interface SteeringStatus {
 export interface SteerActionTarget {
 	index: number;
 	state: SteeringTargetState;
+	failureKind?: SteeringFailureKind;
 	deliveredAt?: number;
 	lateDeliveredAt?: number;
 	reason?: string;
@@ -837,14 +840,23 @@ export interface SteeringRecoveryDescriptor {
 	requiredExtensions?: RequiredChildExtensionSnapshot;
 	runFanoutBudget: RunFanoutBudgetDescriptor;
 	sourceRunId: string;
+	/** The session that launched the run; only it, or a session that replaced it, may resume the run. */
+	sessionId?: string;
 	agentContract?: AgentContract;
 	agent: string;
 	sessionFile?: string;
+	/**
+	 * The managed worktree the launch chose, so a resume never takes its cwd from the run's own
+	 * handoff.json alone: the native cwd the parent computed, or the Worktrunk branch it requested.
+	 */
+	managedWorktree?: { provider: "native"; cwd: string } | { provider: "worktrunk"; branch: string };
 	/** Git ref used to allocate managed worktrees for this run. */
 	baseRef?: string;
 	/** Launcher name the run was wrapped with, or null when it ran unwrapped; resume re-reads its argv from current user config.
 	 *  Absence (descriptors written before null was recorded) means unknown: resume uses the agent file's current launcher. */
 	launcher?: string | null;
+	/** The launcher and agent definition digest the launch required; a resume refuses unless both still hold. */
+	requiredLauncher?: RequiredRunnerLauncher;
 	cwd: string;
 	model?: string;
 	modelProvider?: string;
@@ -875,7 +887,6 @@ export interface SteeringRecoveryDescriptor {
 	structuredOutputSchema?: JsonSchemaObject;
 	acceptance?: AcceptanceInput;
 	controlConfig?: ResolvedControlConfig;
-	/** Resolved launch context for this async child. */
 	context?: "fresh" | "fork";
 	/** Raw per-run bridge override. Omitted descriptors continue to use global config. */
 	intercomBridge?: IntercomBridgeConfig;
@@ -951,10 +962,6 @@ export interface SubagentResultIntercomPayload {
 	parallelHandoff?: ParallelHandoffReference;
 }
 
-// ============================================================================
-// Progress Tracking
-// ============================================================================
-
 export interface ChildWatchdogWarningSummary extends Pick<WatchdogWarningDetails, "severity" | "importance" | "category" | "summary" | "evidence" | "recommendedAction" | "displayedAt"> {
 	/** True when a later assistant turn in the child followed the warning. */
 	addressed: boolean;
@@ -976,7 +983,14 @@ export interface AgentProgress {
 	agent: string;
 	/** Human-readable display name for the child's session, when derived at launch. */
 	sessionName?: string;
+	/**
+	 * The child's session file, from launch, when it has one. The file may not exist until the
+	 * child writes its first entry; a host can follow it to show the child's transcript live.
+	 */
+	sessionFile?: string;
 	status: "pending" | "running" | "completed" | "failed" | "detached";
+	progressText?: string;
+	progressUpdatedAt?: number;
 	activityState?: ActivityState;
 	task: string;
 	skills?: string[];
@@ -1031,10 +1045,6 @@ interface ProgressSummary {
 	thinking?: string;
 	durationMs: number;
 }
-
-// ============================================================================
-// Results
-// ============================================================================
 
 export type AcceptanceLevel = "auto" | "none" | "attested" | "checked" | "verified";
 
@@ -1294,7 +1304,6 @@ export interface SingleResult {
 	/** Human-readable display name for the child's own session (agent + task
 	 *  excerpt), when the launcher derived one. Display metadata only. */
 	sessionName?: string;
-	/** Resolved launch context for this child. */
 	context?: "fresh" | "fork";
 	exitCode: number;
 	processSignal?: string | null;
@@ -1392,7 +1401,6 @@ export interface WaitCompletionChild {
 	runId?: string;
 	/** Bounded accounting projection used by /subagent-cost after async completion. */
 	usage?: Usage;
-	/** Persisted Pi child session when available. */
 	sessionFile?: string;
 	success?: boolean;
 	outputState?: SubagentOutputState;
@@ -1407,10 +1415,6 @@ export interface WaitCompletionChild {
 	timeoutRecovery?: TimeoutRecoveryProjection;
 }
 
-/**
- * Terminal completion observed for a run a bg_wait call covered. Carries run
- * identity and the artifact trail; output text stays in the tool result content.
- */
 export interface WaitCompletion {
 	runId: string;
 	workflowReceiptPath?: string;
@@ -1439,16 +1443,34 @@ export interface AgentCapabilityRow {
 	aliases?: string[];
 	runner: { type: "pi" } | { type: "external-cli"; adapter?: string; command: string; machine?: string; available: boolean; unavailableReason?: string; capabilities: ExternalCliCapabilities } | { type: "external-job"; provider: string; available?: boolean; capabilities: ExternalJobRunnerStatus["capabilities"] };
 	tools: { ambient: boolean; names: string[]; excludeTools?: string[]; mcpDirectTools: string[]; mutationTools?: string[] };
-	model?: { value?: string; thinking?: string | false };
+	model?: { value?: string; thinking?: string | false; unavailable?: true };
 	execution?: { defaultAsync?: boolean; timeoutMs?: number };
 	acceptance?: { policy?: AcceptanceInput; role?: AcceptanceRole };
 	output?: { path?: string; mode?: OutputMode };
 	extensions?: { names?: string[]; subagentOnly?: string[]; skills?: string[] };
 }
 
+export interface GuideSummary {
+	tokens: number;
+	launch: string[];
+	manage: string[];
+	agents: string[];
+	again?: boolean;
+	attached?: boolean;
+}
+
+export interface GuideTopicView {
+	title: string;
+	lead: string;
+}
+
 export interface Details {
 	commands?: import("../runs/shared/child-commands.ts").ChildCommandSnapshot[];
 	mode: SubagentResultMode | "management";
+	taught?: string[];
+	guide?: GuideSummary;
+	heldLaunch?: string;
+	guideTopic?: GuideTopicView;
 	workflowReceiptPath?: string;
 	runId?: string;
 	/** Host tool-call id retained when it differs from the internal run id. */
@@ -1458,12 +1480,6 @@ export interface Details {
 	results: SingleResult[];
 	workflowChildren?: WorkflowChildSummary;
 	workflowTerminalProof?: WorkflowTerminalProof;
-	/**
-	 * Terminal completion payloads for runs this bg_wait call observed
-	 * finishing. Async completions travel as result files that are consumed and
-	 * deleted after text delivery, so without this field their run and artifact
-	 * identity never reaches tool_result details.
-	 */
 	completions?: WaitCompletion[];
 	wait?: {
 		reason: "window_elapsed";
@@ -1500,18 +1516,15 @@ export interface Details {
 		originalLines?: number;
 		artifactPath?: string;
 	};
-	// Chain metadata for observability
 	chainAgents?: string[];      // Agent names in order, e.g., ["scout", "planner"]
-	totalSteps?: number;         // Total steps in chain
+	totalSteps?: number;
 	currentStepIndex?: number;   // 0-indexed current step (for running chains)
 	workflowGraph?: WorkflowGraphSnapshot;
 	/** Validated, display-only fanout plan supplied with a workflow launch. */
 	preflight?: WorkflowPreflight;
 	preflightWarnings?: string[];
 	outputs?: ChainOutputMap;
-	// Aggregated child usage across all agents in the run
 	totalChildUsage?: Usage;
-	// Aggregated cost across all agents in the run
 	totalCost?: CostSummary;
 	spawnBudget?: SpawnBudgetSnapshot;
 	runFanoutBudget?: RunFanoutBudgetSnapshot;
@@ -1550,6 +1563,8 @@ export interface Details {
 		ownerExitedAt?: number;
 		/** Set on a run that resumes an interrupted one; `attempt` counts resumes that followed Pi exits. */
 		resumeOrigin?: { sourceRunId: string; attempt: number };
+		/** When `stop` with `drain` was requested (epoch ms). A drained run is never resumed. */
+		drainRequestedAt?: number;
 		resource?: WorkflowResourceProvenance;
 		preflightWarnings?: string[];
 		trace: Array<{
@@ -1590,10 +1605,6 @@ export interface Details {
 	};
 }
 
-// ============================================================================
-// Artifacts
-// ============================================================================
-
 export interface ArtifactPaths {
 	inputPath: string;
 	outputPath: string;
@@ -1614,10 +1625,6 @@ export interface ArtifactConfig {
 	includeMetadata: boolean;
 	cleanupDays: number;
 }
-
-// ============================================================================
-// Async Execution
-// ============================================================================
 
 export interface AsyncParallelGroupStatus {
 	start: number;
@@ -1642,6 +1649,8 @@ export interface NestedStepSummary {
 	/** Human-readable display name for the child session, when derived at launch. */
 	sessionName?: string;
 	status: "pending" | "running" | "complete" | "completed" | "failed" | "partial" | "paused" | "stopped" | "rejected";
+	progressText?: string;
+	progressUpdatedAt?: number;
 	model?: string;
 	thinking?: string;
 	sessionFile?: string;
@@ -1748,6 +1757,8 @@ export interface AsyncStartedEvent {
 	completionOwnerId?: string;
 	mode?: SubagentRunMode;
 	agent?: string;
+	/** Launch label when set, else the agent's description or name; never the task prompt. */
+	description?: string;
 	agents?: string[];
 	/** Redacted prompt marker for the first child task; workflow roots may omit this field. */
 	task?: string;
@@ -1824,8 +1835,25 @@ export interface RexSshMachineReference {
 
 export type RexMachineReference = RexLocalMachineReference | RexSshMachineReference;
 
-/** Where a placed native Pi child runs. */
-export type PlacementMachineReference = HerdrMachineReference | RexMachineReference;
+/** `machine: "local"` inside a Herdr pane: a tab in the parent's own Herdr session on this machine, reached over its local socket. `socket` and `session` are recorded in the parent at resolution time; `cwd` is the real local launch directory. */
+export interface HerdrLocalMachineReference {
+	provider: "herdr";
+	id: "local";
+	socket: string;
+	session?: string;
+	cwd: string;
+}
+
+export interface HerdrCoreLocalMachineReference {
+	provider: "herdr-core";
+	id: "local";
+	socket: string;
+	parentTerminal: string;
+	cwd: string;
+}
+
+/** Where a placed native Pi child runs. A reference without `target` is on this machine. */
+export type PlacementMachineReference = HerdrMachineReference | HerdrLocalMachineReference | HerdrCoreLocalMachineReference | RexMachineReference;
 
 export interface ExternalCliMachineStatus extends HerdrMachineReference {
 	remoteGit?: HerdrRemoteGitStatus;
@@ -1846,18 +1874,28 @@ export interface ExternalCliReceiptMetadata {
 	adapter: { id: "external-cli" | "codex-exec" | "codex-exec-writer" | "claude-code" | "claude-code-writer" | "cursor-agent" | "cursor-agent-writer" | "grok-build"; version: 1; executionMode: "one-shot-stdin" | "one-shot-prompt-file" };
 	capabilities: ExternalCliCapabilities;
 	machine?: ExternalCliMachineStatus;
-	safety?:
-		| { sandbox: "read-only"; approvalPolicy: "never"; ephemeral: true }
-		| { access: "workspace-write"; sandbox: "workspace-write"; approvalPolicy: "never"; ephemeral: true }
-		| { permissionMode: "plan"; tools: "none"; mcp: "empty-strict"; settingSources: "none"; sessionPersistence: false }
-		| { access: "read-only"; authentication: "existing-cli-required"; permissionMode: "plan"; tools: "none"; mcp: "empty-strict"; settingSources: "user"; userSettingsTrust: "required"; sessionPersistence: false }
-		| { access: "workspace-write"; authentication: "existing-cli-required"; permissionMode: "acceptEdits"; tools: "Read,Write,Edit,Glob,Grep"; mcp: "empty-strict"; settingSources: "user"; userSettingsTrust: "required"; sessionPersistence: false }
-		| { access: "read-only"; authentication: "cursor-api-key-or-existing-login"; mode: "ask"; sandbox: "enabled"; workspaceTrust: "existing-required"; sessionReuse: false }
-		| { access: "workspace-write"; authentication: "cursor-api-key-or-existing-login"; mode: "print"; sandbox: "enabled"; workspaceTrust: "existing-required"; sessionReuse: false };
+	safety?: ExternalCliProfileSafety;
+	/** Where `safety` came from. Nothing in it is measured from the launched process. */
+	safetySource?: ExternalCliSafetySource;
 	outputArtifacts?: { stdoutPath?: string; stderrPath?: string; finalOutputPath?: string };
 	handoff: { mode: "fresh" };
 	supervisor: { mode: "unsupported"; reason: string };
 	nonResumableReason: string;
+}
+
+export type ExternalCliProfileSafety =
+	| { sandbox: "read-only"; approvalPolicy: "never"; ephemeral: true }
+	| { access: "workspace-write"; sandbox: "workspace-write"; approvalPolicy: "never"; ephemeral: true }
+	| { permissionMode: "plan"; tools: "none"; mcp: "empty-strict"; settingSources: "none"; sessionPersistence: false }
+	| { access: "read-only"; authentication: "existing-cli-required"; permissionMode: "plan"; tools: "none"; mcp: "empty-strict"; settingSources: "user"; userSettingsTrust: "required"; sessionPersistence: false }
+	| { access: "workspace-write"; authentication: "existing-cli-required"; permissionMode: "acceptEdits"; tools: "Read,Write,Edit,Glob,Grep"; mcp: "empty-strict"; settingSources: "user"; userSettingsTrust: "required"; sessionPersistence: false }
+	| { access: "read-only"; authentication: "cursor-api-key-or-existing-login"; mode: "ask"; sandbox: "enabled"; workspaceTrust: "existing-required"; sessionReuse: false }
+	| { access: "workspace-write"; authentication: "cursor-api-key-or-existing-login"; mode: "print"; sandbox: "enabled"; workspaceTrust: "existing-required"; sessionReuse: false };
+
+export interface ExternalCliSafetySource {
+	measured: false;
+	/** The launch command, absent on a Herdr saved machine. A wrapper script here can grant more or less than the adapter profile. */
+	command?: string;
 }
 
 export interface ExternalCliRunnerStatus {
@@ -1867,6 +1905,7 @@ export interface ExternalCliRunnerStatus {
 	promptDelivery: "stdin" | "prompt-file";
 	adapter: ExternalCliReceiptMetadata["adapter"];
 	safety?: ExternalCliReceiptMetadata["safety"];
+	safetySource?: ExternalCliSafetySource;
 	capabilities: ExternalCliCapabilities;
 	unsupportedReasons: Record<Exclude<keyof ExternalCliCapabilities, "stop">, string>;
 	nonResumableReason: string;
@@ -2009,7 +2048,6 @@ export interface AsyncStatus {
 		runner?: ExternalCliRunnerStatus | ExternalJobRunnerStatus;
 		externalProcess?: ExternalProcessStatus;
 		externalJob?: ExternalJobStatus;
-		/** Resolved launch context for this child step. */
 		context?: "fresh" | "fork";
 		/** Short caller-facing task/goal shown in fleet surfaces when available. */
 		description?: string;
@@ -2049,6 +2087,8 @@ export interface AsyncStatus {
 		currentPath?: string;
 		recentTools?: Array<{ tool: string; args: string; endMs: number }>;
 		recentOutput?: string[];
+		progressText?: string;
+		progressUpdatedAt?: number;
 		turnCount?: number;
 		toolCount?: number;
 		startedAt?: number;
@@ -2346,6 +2386,10 @@ export interface WaitSubscriptionRecord {
 	version: 1;
 	token: string;
 	sessionId: string;
+	/** Completion owner of the process that armed the record. A record without it stays scoped to the session. */
+	completionOwnerId?: string;
+	/** The Pi process behind `completionOwnerId`. Once it is dead, the next process on the session takes the wake. */
+	completionOwnerProcess?: RecordedPid;
 	targetKind: "async" | "foreground";
 	runId: string;
 	requestedId: string;
@@ -2427,6 +2471,8 @@ export interface SubagentState {
 	workflowControllers?: Map<string, AbortController>;
 	/** Live in-process workflow child stoppers keyed by parent workflow run id. */
 	workflowChildStops?: Map<string, (childId: string, message?: string) => boolean>;
+	/** Live in-process workflow drains keyed by workflow run id; `ok: false` means the drain request could not be saved and nothing was stopped. */
+	workflowDrains?: Map<string, () => { ok: true; started: number } | { ok: false }>;
 	/** Background children awaited by a blocking workflow call: their parent cannot answer supervisor asks. */
 	blockingWorkflowChildren?: Set<string>;
 }
@@ -2449,17 +2495,9 @@ export interface HerdrProjectPaneSnapshot {
 	staleReason?: string;
 }
 
-// ============================================================================
-// Display
-// ============================================================================
-
 export type DisplayItem = 
 	| { type: "text"; text: string } 
 	| { type: "tool"; name: string; args: Record<string, unknown> };
-
-// ============================================================================
-// Error Handling
-// ============================================================================
 
 export interface ErrorInfo {
 	hasError: boolean;
@@ -2485,9 +2523,26 @@ export interface RunnerLauncher {
 	name: string;
 	argv: string[];
 }
+/** A call's requirement that its agent runs under this launcher with this agent definition digest. */
+export interface RequiredRunnerLauncher {
+	name: string;
+	definitionDigest: string;
+}
 export const SUBAGENT_ASYNC_COMPLETE_EVENT = "subagent:async-complete";
 export const SUBAGENT_PROCESS_TERMINAL_EVENT = "subagent:process-terminal";
 export const SUBAGENT_FOREGROUND_COMPLETE_EVENT = "subagent:foreground-complete";
+/** Generic lifecycle for a foreground child, so hosts can track runs that never emit `subagent:async-*`. Payload has no prompt text. */
+export const TASK_SUBAGENT_LIFECYCLE_EVENT = "task:subagent:lifecycle";
+export interface SubagentLifecycleEvent {
+	id: string;
+	status: "started" | "completed" | "failed" | "aborted";
+	agent: string;
+	description: string;
+	success?: boolean;
+	mode: "foreground";
+	parentWorkflowRunId?: string;
+	workflowKey?: string;
+}
 export const SUBAGENT_CONTROL_EVENT = "subagent:control-event";
 export const SUBAGENT_CONTROL_INTERCOM_EVENT = "subagent:control-intercom";
 export const SUBAGENT_STEERING_NOTICE_EVENT = "subagent:steering-notice";
@@ -2514,10 +2569,6 @@ export interface SubagentChildStatusEvent {
 	phase?: string;
 	label?: string;
 }
-
-// ============================================================================
-// Execution Options
-// ============================================================================
 
 /** Live controls for one in-process foreground child session. */
 export interface ForegroundChildSessionControls {
@@ -2546,7 +2597,6 @@ export interface RunSyncOptions {
 	parentSessionId?: string;
 	/** The parent session's file, recorded as a new child session's `parentSession` header. */
 	parentSessionFile?: string;
-	/** Resolved launch context for this child. */
 	context?: "fresh" | "fork";
 	cwd?: string;
 	/** Resolved pane-native saved-machine placement. */
@@ -2555,6 +2605,8 @@ export interface RunSyncOptions {
 	remoteReads?: string[] | false;
 	/** Original cwd input retained for launch diagnostics. */
 	requestedCwd?: string;
+	/** Launch or workflow child label; names the child session instead of the task excerpt. */
+	label?: string;
 	signal?: AbortSignal;
 	/** Report a child ended by `signal` as stopped; set for workflow children, whose signal is the workflow's. */
 	abortedAsStopped?: boolean;
@@ -2574,6 +2626,8 @@ export interface RunSyncOptions {
 	/** Internal structured-delegation transport optimization: skip unchanged live snapshots. */
 	suppressUnchangedDelegationUpdates?: boolean;
 	onControlEvent?: (event: ControlEvent) => void;
+	/** Reports a problem found by a timer callback, with a stable key to de-duplicate it; without it the message goes to stderr. */
+	onWarning?: (message: string, key: string) => void;
 	/** Exposes a non-terminating detach callback while the child is active. */
 	onDetachReady?: (detach: (reason?: string) => boolean) => void;
 	/** Internal foreground receipt proposal; returns true only when the outer waiter accepted it. */
@@ -2595,16 +2649,12 @@ export interface RunSyncOptions {
 	outputClaimPath?: string;
 	outputMode?: OutputMode;
 	maxSubagentDepth?: number;
-	/** Effective parent wait-tool setting propagated to the child runtime. */
-	waitToolEnabled?: boolean;
-	/** Effective parent default wait window propagated to the child runtime. */
-	waitToolDefaultTimeoutMs?: number;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	nestedRoute?: NestedRouteInfo;
 	/** Override the agent's default model (format: "provider/id" or just "id") */
 	modelOverride?: string;
-	/** Opt into priority service tier for supported native OpenAI-Codex launches. */
+	/** Request the configured OpenAI service tier on compatible native adapters. */
 	fast?: boolean;
 	/** The override came from the running parent session, not configuration. */
 	modelOverrideFromParent?: boolean;
@@ -2619,12 +2669,12 @@ export interface RunSyncOptions {
 	workflowChildPermitLaunch?: WorkflowChildPermitContext;
 	/** Registry models available for heuristic bare-model resolution */
 	availableModels?: Array<{ provider: string; id: string; fullId: string; contextWindow?: number }>;
+	knownProviders?: import("../runs/shared/model-resolution.ts").KnownProviders;
 	modelResponseAliases?: Record<string, string[]>;
 	/** Current parent-session provider to prefer for ambiguous bare model ids */
 	preferredModelProvider?: string;
 	/** Parent Pi event host used to snapshot runtime-registered MCP servers before child launch. */
 	runtimeSnapshotHost?: import("../runs/shared/mcp-direct-tool-allowlist.ts").McpRuntimeSnapshotHost;
-	/** Optional subagent model-scope enforcement. */
 	modelScope?: ModelScopeRule | ModelScopeRule[];
 	/** Skills to make available (overrides agent default if provided) */
 	skills?: string[];
@@ -2676,8 +2726,6 @@ export interface ProactiveSkillSubagentsConfig {
 	preferredAgent?: string;
 }
 
-export type ToolDescriptionMode = "full" | "compact" | "custom";
-export type ToolActivationMode = "auto" | "dynamic" | "eager";
 export type InlineToolDisplay = "rich" | "summary";
 
 export interface ScheduledRunsConfig {
@@ -2689,6 +2737,8 @@ export interface ScheduledRunsConfig {
 
 export type FleetViewPlacement = "aboveEditor" | "belowEditor";
 export type AsyncWidgetLayout = "adaptive" | "rows";
+export type FastServiceTier = "priority" | "ultrafast";
+export type SessionSwitchAnswer = "take" | "leave" | "stay";
 
 export const FLEET_KEYBINDING_ACTIONS = [
 	"close",
@@ -2729,6 +2779,13 @@ export interface ForkContextConfig {
 	model?: string;
 }
 
+export interface SessionSwitchConfig {
+	/** Bound the switch prompt in milliseconds. Unset or 0 waits for an answer in a TUI. */
+	promptTimeoutMs?: number;
+	/** What a `promptTimeoutMs` expiry answers instead of waiting. Defaults to "take". */
+	timeoutAnswer?: SessionSwitchAnswer;
+}
+
 export interface ActiveAsyncCapacityConfig {
 	/** Reclaim failed runner slots after this age when process proof is unknown; false keeps strict retention. */
 	abandonedSlotReleaseAfterMs?: number | false;
@@ -2758,16 +2815,14 @@ export interface ExtensionConfig {
 	asyncWidgetLayout?: AsyncWidgetLayout;
 	/** Report subagent run state to the terminal with OSC 7501. Defaults to true. */
 	programStatus?: boolean;
+	/** OpenAI `service_tier` that `fast: true` requests on compatible native adapters. Defaults to "priority". */
+	fastServiceTier?: FastServiceTier;
 	/** Add a short `active_subagents` system prompt section listing this session's active background runs. Defaults to false. */
 	activeRunsPrompt?: boolean;
 	/** Exact provider/model candidates mapped to operator-declared equivalent response IDs. Empty arrays add no accepted IDs. */
 	modelResponseAliases?: Record<string, string[]>;
 	/** Named argv prefixes for background runners; agents select one with `launcher: <name>`. User config only. */
 	runnerLaunchers?: Record<string, string[]>;
-	/** Tool description variant registered for the parent-facing subagent tool. Defaults to split metadata. */
-	toolDescriptionMode?: ToolDescriptionMode;
-	/** How a new parent session offers the subagent tool. Defaults to auto. */
-	toolActivation?: ToolActivationMode;
 	/** Keep a resumed session on the pi-subagents tool definitions and prompt text it already declared. Defaults to true. */
 	pinToolDeclarations?: boolean;
 	/** Register the pi-subagents slash commands and the foreground-detach shortcut. Defaults to true. */
@@ -2781,7 +2836,6 @@ export interface ExtensionConfig {
 	/** Experimental observer: mirror each native subagent's progress into a new Orca tab. */
 	orcaProgressTabs?: OrcaProgressTabsConfig;
 	forceTopLevelAsync?: boolean;
-	waitTool?: WaitToolConfig;
 	defaultSessionDir?: string;
 	singleRunOutputBaseDir?: string;
 	maxSubagentDepth?: number;
@@ -2793,15 +2847,15 @@ export interface ExtensionConfig {
 	maxActiveAsyncRunsPerSession?: number;
 	/** Active-capacity cleanup policy. */
 	capacity?: ActiveAsyncCapacityConfig;
+	/** How `/new`, `/resume`, `/fork` and `/clone` answer the switch prompt while this session has background work. */
+	sessionSwitch?: SessionSwitchConfig;
 	/** Global cap on simultaneously-running subagent tasks within a single run. Defaults to 20. */
 	globalConcurrencyLimit?: number;
 	/**
-	 * Global default runtime deadline in milliseconds. It replaces the built-in
-	 * 30-minute backstop for single, parallel, and chain launches (foreground, plus
-	 * plain single-agent async runs) when neither the call (`timeoutMs`/`maxRuntimeMs`)
-	 * nor the selected agent provides a timeout. Explicit call values and agent
-	 * frontmatter defaults still win. Composite async runs (chain/parallel/workflow)
-	 * stay unbounded at the top level by design — their children are bounded individually.
+	 * Global default runtime deadline in milliseconds, used when neither the call
+	 * (`timeoutMs`/`maxRuntimeMs`) nor the selected agent provides a timeout. It applies
+	 * to foreground launches, background single-agent runs and resumes, and each child of
+	 * an async composite; the composite itself stays unbounded at the top level.
 	 * Must be a positive integer; invalid values are ignored.
 	 */
 	timeoutMs?: number;
@@ -2856,10 +2910,6 @@ export interface ExtensionConfig {
 	/** Small fixed authority policy for the supported operational actions. */
 	authorityPolicy?: AuthorityPolicyConfig;
 }
-
-// ============================================================================
-// Constants
-// ============================================================================
 
 export const DEFAULT_MAX_OUTPUT: Required<MaxOutputConfig> = {
 	bytes: 200 * 1024,
@@ -2962,7 +3012,7 @@ export const POLL_INTERVAL_MS = 250;
 export const WIDGET_ANIMATION_INTERVAL_MS = 1000;
 export const MAX_WIDGET_JOBS = 4;
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 2;
-export const SUBAGENT_ACTIONS = ["list", "get", "models", "children.list", "guide", "validate", "create", "update", "delete", "eject", "disable", "enable", "reset", "mission.create", "mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "worktree.discard", "worktree.cleanup", "lane.status", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.show", "refine.rollback", "inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close", "status", "debug.run", "grant-spawn-budget", "interrupt", "resume", "steer", "stop", "command.status", "command.yield", "command.cancel", "dismiss", "doctor", "watchdog.status", "watchdog.check", "watchdog.configure", "watchdog.recommend-model", "schedule.create", "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"] as const;
+export const SUBAGENT_ACTIONS = ["list", "get", "models", "children.list", "guide", "validate", "create", "update", "delete", "eject", "disable", "enable", "reset", "mission.create", "mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "worktree.discard", "worktree.cleanup", "lane.status", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.show", "refine.rollback", "inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close", "status", "debug.run", "grant-spawn-budget", "interrupt", "resume", "steer", "stop", "wait", "reply", "command.status", "command.yield", "command.cancel", "dismiss", "doctor", "watchdog.status", "watchdog.check", "watchdog.configure", "watchdog.recommend-model", "schedule.create", "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"] as const;
 
 export const DEFAULT_FORK_PREAMBLE =
 	"You are a delegated subagent running from a fork of the parent session. " +
@@ -3000,10 +3050,6 @@ export function wrapForkTask(task: string, preamble?: string | false): string {
 	if (task.startsWith(wrappedPrefix)) return task;
 	return `${wrappedPrefix}${task}`;
 }
-
-// ============================================================================
-// Recursion Depth Guard
-// ============================================================================
 
 function normalizeNonNegativeInteger(value: unknown): number | undefined {
 	const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
@@ -3080,10 +3126,6 @@ export function resolveMaxSubagentSpawnsPerRun(configMaxSpawns?: number): number
 		?? normalizeMaxSubagentSpawnsPerRun(configMaxSpawns)
 		?? DEFAULT_MAX_SUBAGENT_SPAWNS_PER_RUN;
 }
-
-// ============================================================================
-// Utility Functions
-// ============================================================================
 
 function formatBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes}B`;

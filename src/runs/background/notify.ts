@@ -1,6 +1,4 @@
 /**
- * Completion notification delivery.
- *
  * Async result files call this notifier directly and are deleted only after
  * `sendMessage()` accepts the notification. The event bus remains an
  * observation channel, not a delivery acknowledgement.
@@ -23,9 +21,11 @@ import { COMPLETION_ACTION, type ParentWake } from "../../shared/parent-wake.ts"
 import { resolveSubagentResultStatus } from "../../intercom/result-intercom.ts";
 import { isUnexplainedProcessSignal } from "../shared/process-signal.ts";
 import { capSummaryOutputs } from "../shared/single-output.ts";
+import { formatParallelHandoffLines, parseKeptBranchLines, readKeptBranches, type KeptBranch } from "../shared/kept-branch-text.ts";
 import type { ResultDeliveryOwnership } from "./result-delivery-ownership.ts";
 import { describeWorkflowResume } from "../../workflows/workflow-resume-claim.ts";
 import { isReusableWorkflowStopCause } from "../../workflows/workflow-stop-cause.ts";
+import { isStaleExtensionContextError } from "../../shared/extension-context.ts";
 
 export interface SubagentNotifyChildOutput {
 	workflowKey?: string;
@@ -67,6 +67,8 @@ export interface SubagentNotifyDetails {
 	sessionLabel?: string;
 	sessionValue?: string;
 	handoffPath?: string;
+	/** Branches worktree cleanup kept because their commits are on no other ref. */
+	keptBranches?: KeptBranch[];
 	/** Present when a durable schedule launched the run. */
 	scheduleOrigin?: ScheduleOrigin;
 	watchdogBlockers?: SubagentNotifyWatchdogBlocker[];
@@ -157,6 +159,7 @@ export interface RegisterSubagentNotifyOptions {
 	now?: () => number;
 	ownership?: Pick<ResultDeliveryOwnership, "owns">;
 	sendRegistry?: CompletionSendRegistry;
+	noticeNotes?: (runs: SubagentNotifyDetails[]) => { text: string; taught: string[] } | undefined;
 }
 
 export interface CompletionNotifier {
@@ -389,7 +392,7 @@ export function formatSingleCompletion(details: SubagentNotifyDetails): string {
 		formatResultPreview(details),
 		...(watchdogLines.length ? ["", ...watchdogLines] : []),
 		details.handoffPath ? "" : undefined,
-		details.handoffPath ? `Parallel handoff: ${details.handoffPath}` : undefined,
+		...(details.handoffPath ? formatParallelHandoffLines(details.handoffPath, details.keptBranches) : []),
 		correlationLines.length && !details.handoffPath ? "" : undefined,
 		...correlationLines,
 		sessionLine ? "" : undefined,
@@ -401,20 +404,6 @@ export function formatSingleCompletion(details: SubagentNotifyDetails): string {
 
 export function scheduledCompletionTriggersTurn(origin: ScheduleOrigin | undefined, outcome: string): boolean {
 	return !(origin?.quiet === true && outcome === "completed");
-}
-
-/**
- * Child settlement is useful context, but an ordinary successful child does not
- * establish the workflow's dependency barrier while its workflow is running.
- * Keep actionable outcomes waking the parent, and preserve a terminal child as
- * the barrier for hosts that do not emit a separate workflow completion wake.
- */
-export function incrementalChildCompletionTriggersTurn(
-	child: Pick<IncrementalChildCompletion, "outcome" | "workflowRunning">,
-	origin: ScheduleOrigin | undefined,
-): boolean {
-	if (child.workflowRunning && child.outcome === "completed") return false;
-	return scheduledCompletionTriggersTurn(origin, child.outcome);
 }
 
 export function formatIncrementalChildCompletion(child: IncrementalChildCompletion): string {
@@ -474,6 +463,7 @@ export function parseSubagentNotifyContent(content: string): SubagentNotifyDetai
 	const resultEnd = firstMetadataIndex > 0 && body[firstMetadataIndex - 1]?.trim() === "" ? firstMetadataIndex - 1 : firstMetadataIndex;
 	const resultPreview = body.slice(0, resultEnd).join("\n").trim() || "(no output)";
 	const handoffPath = handoffIndex >= 0 ? body[handoffIndex]!.slice("Parallel handoff: ".length).trim() : undefined;
+	const keptBranches = handoffIndex >= 0 ? parseKeptBranchLines(body.slice(handoffIndex + 1)) : [];
 	const workflowRunId = workflowRunIndex >= 0 ? body[workflowRunIndex]!.slice("Workflow run: ".length).trim() : undefined;
 	const childRuns = childRunsIndex >= 0
 		? body[childRunsIndex]!.slice("Child runs: ".length).split(", ").map((part) => {
@@ -503,6 +493,7 @@ export function parseSubagentNotifyContent(content: string): SubagentNotifyDetai
 		...(workflowReceiptPath ? { workflowReceiptPath } : {}),
 		resultPreview,
 		...(handoffPath ? { handoffPath } : {}),
+		...(keptBranches.length ? { keptBranches } : {}),
 		...(workflowRunId ? { workflowRunId } : {}),
 		...(resumeNotice ? { resumeNotice } : {}),
 		...(childRuns?.length ? { childRuns } : {}),
@@ -523,7 +514,7 @@ export function formatGroupedCompletion(details: SubagentNotifyDetails[]): strin
 		if (detail.workflowReceiptPath) blocks.push(`Workflow receipt: ${detail.workflowReceiptPath}`);
 		blocks.push(formatResultPreview(detail));
 		blocks.push(...formatWatchdogBlockerLines(detail));
-		if (detail.handoffPath) blocks.push(`Parallel handoff: ${detail.handoffPath}`);
+		if (detail.handoffPath) blocks.push(...formatParallelHandoffLines(detail.handoffPath, detail.keptBranches));
 		blocks.push(...formatCorrelationLines(detail));
 		if (sessionLine) blocks.push(sessionLine);
 		blocks.push("");
@@ -634,7 +625,7 @@ const processCompletionSendRegistry = processGlobal[completionSendRegistrySymbol
 // Reload replaces extension instances, not Pi's session manager or queued wakes.
 // A manager can change sessions; retain wakes only while its UUID is unchanged.
 type QueuedWakes = { sessionId: string; wakes: string[]; unansweredCompletions: Map<string, { reminded: boolean }>; notices?: Map<string, SubagentNotifyMessage> };
-type SubagentNotifyMessage = { customType: "subagent-notify"; content: string; display: boolean; details: { runs: NotifyRunDetails[] } };
+type SubagentNotifyMessage = { customType: "subagent-notify"; content: string; display: boolean; details: { runs: NotifyRunDetails[]; taught?: string[] } };
 const queuedWakesSymbol = Symbol.for("pi-subagents.queued-completion-wakes.v2");
 const wakeGlobal = globalThis as typeof globalThis & { [queuedWakesSymbol]?: WeakMap<object, QueuedWakes> };
 const queuedWakes = wakeGlobal[queuedWakesSymbol] ?? (wakeGlobal[queuedWakesSymbol] = new WeakMap<object, QueuedWakes>());
@@ -670,11 +661,12 @@ export function unreplayedPendingNotices(entries: readonly NotifyEntry[]): Subag
 }
 
 const HELD_COMPLETION_ACTION = "The user stopped the parent turn. Report these results at the user's next prompt and do not resume the stopped task unless asked.";
-function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: PendingCompletion[], unstartedWakes: string[], unansweredCompletions: Map<string, { reminded: boolean }>, updateSettleSubscription: () => void, queuedNotices: Map<string, SubagentNotifyMessage>): boolean {
+function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: PendingCompletion[], unstartedWakes: string[], unansweredCompletions: Map<string, { reminded: boolean }>, updateSettleSubscription: () => void, queuedNotices: Map<string, SubagentNotifyMessage>, noticeNotes?: RegisterSubagentNotifyOptions["noticeNotes"]): boolean {
 	if (items.length === 0) return true;
 	const details = items.map((item) => item.details);
 	const triggerTurn = items.some((item) => item.triggerTurn);
-	const formatted = details.length === 1 ? formatSingleCompletion(details[0]!) : formatGroupedCompletion(details);
+	const notes = noticeNotes?.(details);
+	const formatted = `${details.length === 1 ? formatSingleCompletion(details[0]!) : formatGroupedCompletion(details)}${notes ? `\n\n${notes.text}` : ""}`;
 	const held = pi.isHeld();
 	const content = triggerTurn ? `${formatted}\n\nParent action: ${held ? HELD_COMPLETION_ACTION : COMPLETION_ACTION}` : formatted;
 	const display = details.some((detail) => detail.source === "foreground" || detail.status !== "completed" || detail.scheduleOrigin !== undefined);
@@ -685,7 +677,7 @@ function sendCompletion(pi: Pick<ParentWake, "sendMessage" | "isHeld">, items: P
 		content,
 		display,
 		// Pi does not send details to the model. Hosts match runs by id; the text previews stay in content only.
-		details: { runs: details.map(notifyRunDetails) },
+		details: { runs: details.map(notifyRunDetails), ...(notes ? { taught: notes.taught } : {}) },
 	};
 	// Pi can queue an accepted wake behind the current turn or past agent_settled.
 	// Recorded before sending in case Pi starts the message synchronously.
@@ -744,9 +736,10 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 			: undefined;
 
 	const parallelHandoff = result.parallelHandoff && typeof result.parallelHandoff === "object"
-		? result.parallelHandoff as { path?: unknown }
+		? result.parallelHandoff as { path?: unknown; keptBranches?: unknown }
 		: undefined;
 	const handoffPath = typeof parallelHandoff?.path === "string" ? parallelHandoff.path : undefined;
+	const keptBranches = readKeptBranches(parallelHandoff?.keptBranches);
 	const receipt = result.workflowReceipt;
 	const receiptPath = receipt && typeof receipt === "object" && !Array.isArray(receipt)
 		? (receipt as Record<string, unknown>).path : undefined;
@@ -862,6 +855,7 @@ export function buildCompletionDetails(result: CompletionNotification): Subagent
 		resultPreview: watchdogConcerns.length ? `${resultPreview}\n\nHigh-importance watchdog concerns:\n${watchdogConcerns.map((warning) => `- ${warning}`).join("\n")}` : resultPreview,
 		...(typeof result.durationMs === "number" ? { durationMs: result.durationMs } : {}),
 		...(handoffPath ? { handoffPath } : {}),
+		...(handoffPath && keptBranches.length ? { keptBranches } : {}),
 		...(rawRunId ? { runId: rawRunId } : {}),
 		...(workflowRunId ? { workflowRunId } : {}),
 		...(resumeNotice ? { resumeNotice } : {}),
@@ -928,7 +922,7 @@ export default function registerSubagentNotify(
 			void claim.outcome.then((outcome) => settle([item], outcome, outcome ? undefined : "send_failed"));
 		}
 		const claimedItems = claimed.map(({ item }) => item);
-		const sent = sendCompletion(pi, claimedItems, unstartedWakes, unansweredCompletions, updateSettleSubscription, queuedNotices);
+		const sent = sendCompletion(pi, claimedItems, unstartedWakes, unansweredCompletions, updateSettleSubscription, queuedNotices, options.noticeNotes);
 		for (const { claim } of claimed) claim.settle?.(sent);
 		settle(claimedItems, sent, sent ? "send_accepted" : "send_failed");
 	};
@@ -1082,8 +1076,13 @@ export default function registerSubagentNotify(
 		};
 	};
 	const updateSettleSubscription = (): void => {
-		if (!disposed && unansweredCompletions.size && !unsubscribeSettle)
-			unsubscribeSettle = pi.on?.("agent_before_settle", handleBeforeSettle);
+		if (!disposed && unansweredCompletions.size && !unsubscribeSettle) {
+			try {
+				unsubscribeSettle = pi.on?.("agent_before_settle", handleBeforeSettle);
+			} catch (error) {
+				if (!isStaleExtensionContextError(error)) throw error;
+			}
+		}
 		if (disposed || !unansweredCompletions.size) {
 			unsubscribeSettle?.();
 			unsubscribeSettle = undefined;
