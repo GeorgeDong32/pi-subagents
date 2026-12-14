@@ -107,6 +107,8 @@
 ### Fork (presentation-seam) — not upstream
 
 - Chat message blocks (supervisor asks and reminders, completion and steering notices, bg_wait wakes, watchdog warnings, supervisor replies) now render as CC-style `⎿` result rows instead of upstream's `[subagent]` custom-message box: dim gutter, tone-colored status word, `(ctrl+o to expand)` hint, and the expanded body wrapped under the gutter with 5-space continuations — the same convention as the fork's other CC rows. Click and Pi's expand key keep their native toggle semantics.
+- The below-editor Fleet roster's ↓ now reaches everything under a workflow: once the selection is on the last selectable row the window slides to the bottom of the tree, so lanes, phases and nested leaves no longer stay behind "↓ N more" forever (and the window no longer stands still when the last child sits inside the first six rows). ↓ also follows the rows as drawn — the owner, then its children — instead of the entry sort order, which put children before their wrapper whenever start timestamps tied.
+- Upstream post-v0.90.0 (through `5781b594`, 49 commits) is merged, and its new facts reach the fork's surfaces: an async child's task is drawn on its Fleet roster row and handed to the presentation seam as `task`, the seam's async frame carries each run's `modelBadge`, and the projection mirrors upstream's new single- and multi-run card compositions. Details in `SPEC-fork-diff-after-p5.md` (P10).
 
 ## [0.90.0] - 2026-11-22
 
