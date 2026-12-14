@@ -1140,7 +1140,15 @@ export class SubagentFleetStatus {
 		const tree = fleetTreeRows(workEntries);
 		const selectedTreeIndex = Math.max(0, tree.findIndex((row) => (row.kind === "owner" || row.kind === "child") && row.entry.key === this.selectedKey));
 		const visibleCount = Math.min(this.maxAgentRows, tree.length);
-		const start = selectedTreeIndex < visibleCount ? 0 : selectedTreeIndex - visibleCount + 1;
+		// Lanes, phases and nested leaves cannot be selected: once the selection is on the last selectable
+		// row the window slides to the bottom, otherwise what follows that row could never be seen.
+		let lastSelectableIndex = -1;
+		for (const [index, row] of tree.entries()) {
+			if (row.kind === "owner" || row.kind === "child") lastSelectableIndex = index;
+		}
+		const start = selectedTreeIndex >= lastSelectableIndex
+			? Math.min(Math.max(0, tree.length - visibleCount), selectedTreeIndex)
+			: Math.max(0, selectedTreeIndex - visibleCount + 1);
 		const hiddenBelow = tree.length - (start + visibleCount);
 		const { frame, treeKeyByIndex } = this.buildFleetFrame(tree, { start, visibleCount, hiddenBelow }, width, theme);
 		const drawn = (this.seamDraw ?? drawNativeFleetFrame)(frame);
@@ -1250,7 +1258,12 @@ export class SubagentFleetStatus {
 	}
 
 	private rosterKeys(): string[] {
-		return ["main", ...this.entries.map((entry) => entry.key)];
+		// Entries are sorted by start time; ↓ must follow the rows as they are drawn (owner, then its children).
+		const rank = new Map<string, number>();
+		for (const row of fleetTreeRows(this.entries.filter((entry) => !entry.surface))) {
+			if (row.kind === "owner" || row.kind === "child") rank.set(row.entry.key, rank.size);
+		}
+		return ["main", ...this.entries.map((entry) => entry.key).sort((left, right) => (rank.get(left) ?? rank.size) - (rank.get(right) ?? rank.size))];
 	}
 
 	private clampSelection(): void {

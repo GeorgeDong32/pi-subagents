@@ -1728,4 +1728,82 @@ describe("below-editor subagent FleetView", () => {
 			setMainThinkingLevelSource(() => undefined);
 		}
 	});
+
+	it("↓ walks a workflow in display order and scrolls to the rows under its last child", () => {
+		const state = stateForTest();
+		const now = Date.now();
+		for (const index of [1, 2, 3]) {
+			state.foregroundControls.set(`run-${index}`, { runId: `run-${index}`, mode: "single", startedAt: now - 300_000, updatedAt: now, currentAgent: `worker-${index}`, description: `task ${index}` });
+		}
+		// The wrapper and its children share startedAt, so an entry-sorted roster would put the children first.
+		state.asyncJobs.set("wf", {
+			asyncId: "wf", asyncDir: "/tmp/wf", status: "running", startedAt: now - 5_000, updatedAt: now, mode: "workflow",
+			steps: [
+				{ agent: "delegate", label: "audit", runId: "child-1", status: "running", startedAt: now - 5_000 },
+				{ agent: "fixer", label: "fix", runId: "child-2", status: "running", startedAt: now - 5_000 },
+				{ agent: "tester", workflowKey: "test", phase: "Verify", status: "pending", index: 2 },
+			],
+		});
+		for (const [index, agent] of [[1, "delegate"], [2, "fixer"]] as const) {
+			state.asyncJobs.set(`child-${index}`, { asyncId: `child-${index}`, asyncDir: `/tmp/child-${index}`, status: "running", mode: "single", parentWorkflowRunId: "wf", startedAt: now - 5_000, updatedAt: now, steps: [{ agent, status: "running" }] });
+		}
+		let widgetFactory: ((tui: unknown, theme: typeof theme) => { render(width: number): string[] }) | undefined;
+		const ctx = { hasUI: true, ui: {
+			setWidget(_key: string, content: typeof widgetFactory) { if (content) widgetFactory = content; },
+			onTerminalInput() { return () => {}; }, getEditorText() { return ""; },
+			requestRender() {}, notify() {}, theme,
+		} } as unknown as ExtensionContext;
+		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000 });
+		try {
+			fleet.setContext(ctx);
+			const component = widgetFactory!({ requestRender() {}, focusedComponent: Object.create(Editor.prototype) as Editor }, theme);
+			const selectedRow = () => component.render(160).find((line) => line.includes("> ")) ?? "";
+			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			const walk: string[] = [];
+			for (let press = 0; press < 6; press++) {
+				assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+				walk.push(selectedRow());
+			}
+			const expected = ["worker-1", "worker-2", "worker-3", "workflow", "delegate", "fixer"];
+			assert.deepEqual(walk.map((row) => expected.find((name) => row.includes(name))), expected, "↓ follows the rows as they are drawn: the wrapper, then its children");
+			const text = component.render(160).join("\n");
+			assert.match(text, /> fixer/, "the selected child stays on screen");
+			assert.match(text, /Verify: test \(tester\)/, "the lane row under the last child is reachable");
+			assert.doesNotMatch(text, /↓ \d+ more/, "nothing is left folded below once the last selectable row is selected");
+		} finally {
+			fleet.dispose();
+		}
+	});
+
+	it("the roster window keeps following the selection while selectable rows remain below", () => {
+		const state = stateForTest();
+		const now = Date.now();
+		for (let index = 1; index <= 9; index++) {
+			state.foregroundControls.set(`run-${index}`, { runId: `run-${index}`, mode: "single", startedAt: now - 10_000 + index, updatedAt: now, currentAgent: `worker-${index}`, description: `task ${index}` });
+		}
+		let widgetFactory: ((tui: unknown, theme: typeof theme) => { render(width: number): string[] }) | undefined;
+		const ctx = { hasUI: true, ui: {
+			setWidget(_key: string, content: typeof widgetFactory) { if (content) widgetFactory = content; },
+			onTerminalInput() { return () => {}; }, getEditorText() { return ""; },
+			requestRender() {}, notify() {}, theme,
+		} } as unknown as ExtensionContext;
+		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000 });
+		try {
+			fleet.setContext(ctx);
+			const component = widgetFactory!({ requestRender() {}, focusedComponent: Object.create(Editor.prototype) as Editor }, theme);
+			const text = () => component.render(160).join("\n");
+			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			for (let press = 0; press < 7; press++) assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			assert.match(text(), /> worker-7/);
+			assert.match(text(), /↑ 1 more/);
+			assert.match(text(), /↓ 2 more/);
+			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
+			assert.match(text(), /> worker-9/);
+			assert.match(text(), /↑ 3 more/);
+			assert.doesNotMatch(text(), /↓ \d+ more/);
+		} finally {
+			fleet.dispose();
+		}
+	});
 });
