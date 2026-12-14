@@ -12,6 +12,7 @@ import { intersectThinkingCeilings } from "../../shared/thinking-ceiling.ts";
 import {
 	resolveChildDepth,
 	type LaunchResolvedChildExtensions,
+	type NestedChildScope,
 	type ResolvedToolBudget,
 	type RunFanoutBudgetDescriptor,
 	type PlacementMachineReference,
@@ -74,6 +75,8 @@ export interface BuildInProcessChildLaunchInput {
 	sessionEnabled: boolean;
 	sessionDir?: string;
 	sessionFile?: string;
+	/** `sessionFile` is this child's own saved session, restored by a resume or an abort-recovery retry, not a fork. */
+	restoresOwnSession?: boolean;
 	/** Model reference with the thinking suffix already applied. */
 	model?: string;
 	systemPromptMode?: "append" | "replace";
@@ -102,6 +105,7 @@ export interface BuildInProcessChildLaunchInput {
 	childAgentName: string;
 	childIndex: number;
 	nestedRoute?: { rootRunId: string; eventSink: string; controlInbox: string; capabilityToken: string };
+	revivedNestedScopes?: NestedChildScope[];
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
 	structuredOutput?: StructuredOutputRuntime;
 	fast?: boolean;
@@ -205,7 +209,9 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		excludeTools: input.excludeTools,
 		allowNestedSubagents: input.allowNestedSubagents,
 		extensions: input.extensions,
-		subagentOnlyExtensions: input.subagentOnlyExtensions,
+		// A placed child runs the machine's own Pi, which resolves the same agent and loads its
+		// subagentOnlyExtensions from the machine's configured packages; nothing is transferred.
+		subagentOnlyExtensions: input.machine ? undefined : input.subagentOnlyExtensions,
 		requiredExtensions,
 		mcpDirectTools: input.mcpDirectTools,
 		builtinMcpTools: input.builtinMcpTools,
@@ -274,6 +280,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		...(supervisorDir ? { supervisorChannelDir: supervisorDir } : {}),
 		...(nestedRoute ? { nestedRoute } : {}),
 		...(fanout && parentRunId ? { nestedParent: { parentRunId, parentChildIndex, depth: parentDepth, path: parentPath } } : {}),
+		...(nestedRoute && input.revivedNestedScopes?.length ? { revivedNestedScopes: input.revivedNestedScopes } : {}),
 		...(fanout && (input.runFanoutBudget ?? inherited?.runFanoutBudget) ? { runFanoutBudget: input.runFanoutBudget ?? inherited?.runFanoutBudget } : {}),
 		depth: childDepth.depth,
 		maxDepth: childDepth.maxDepth,
@@ -326,10 +333,12 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		: undefined;
 	const session: Omit<ChildSessionLaunch, "onExtensionError"> = {
 		cwd: input.cwd,
+		...(input.sessionName?.trim() ? { tabTitle: input.sessionName.trim() } : {}),
 		...(input.machine ? { machine: input.machine } : {}),
 		...(input.projectTrusted !== undefined ? { projectTrusted: input.projectTrusted } : {}),
 		...(input.machine ? { remoteResources: { agent: input.childAgentName, ...(input.remoteSkillNames ? { skills: input.remoteSkillNames } : {}), ...(input.remoteReads !== undefined ? { reads: input.remoteReads } : {}), ...(toolPlan.explicitToolAllowlist ? { toolCeiling: [...toolPlan.effectiveToolAllowlist] } : toolPlan.capabilityCeiling?.allowedTools ? { toolCeiling: [...toolPlan.capabilityCeiling.allowedTools] } : {}), ...(input.acceptancePrompt ? { acceptancePrompt: input.acceptancePrompt } : {}) } } : {}),
 		storage: childStorage(input),
+		...(input.restoresOwnSession ? { restoresOwnSession: true } : {}),
 		...(input.parentSessionFile ? { parentSessionFile: input.parentSessionFile } : {}),
 		...(input.model ? { model: input.model } : {}),
 		...(toolPlan.explicitToolAllowlist ? { tools: toolPlan.effectiveToolAllowlist } : {}),

@@ -131,7 +131,7 @@ const SubagentParamProperties = {
 	extensionBindings: Type.Optional(Type.Unsafe({ type: "object", maxProperties: 16, additionalProperties: true, description: "Child-only plain JSON; package.name/1; depth 16, 256 props, 16 KiB." })),
 	// Management action (when present, tool operates in management mode)
 	action: Type.Optional(Type.String({ minLength: 1,
-		description: "Management/control only; omit for execution. validate accepts workflow: true or a script path. Discover actions with {action:\"guide\",options:{topic:\"tool-reference\"}}."
+		description: "Management/control only; omit for execution. validate accepts workflow: true or a script path. Actions: docs/tool-reference.md."
 	})),
 	capabilities: Type.Optional(Type.Boolean({ description: "list: compact capability rows/details without system prompts." })),
 	search: Type.Optional(Type.String({ minLength: 1, description: "list: case-insensitive match on agent name, alias, or description." })),
@@ -275,10 +275,11 @@ export const SUBAGENT_OPTION_KEYS: readonly string[] = Object.keys(SubagentOptio
 /** Values the model passes in `options`, checked with the same property schemas as flat callers. */
 export const SubagentOptionParams = Type.Object(SubagentOptionProperties, { additionalProperties: false });
 
+const launchLabel = Type.String({ minLength: 1, maxLength: 80 });
 const ModelTopLevelProperties = {
 	agent, task, workflow, args, async, model, cwd, worktree, output, action, id, message,
-	options: Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object", additionalProperties: true, description: "Every field not listed here, such as acceptance, timeoutMs, context, view and index; guide tool-reference/parameter-reference." })),
-	label: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "2-4 words on what it does; appears wherever the run is listed." })),
+	options: Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object", additionalProperties: true, description: "Every field not listed here, such as acceptance, timeoutMs, context, view and index; docs/tool-reference.md." })),
+	label: Type.Optional({ ...launchLabel, description: "2-4 words on what it does; appears wherever the run is listed." }),
 };
 
 export const SubagentParams = Type.Object(ModelTopLevelProperties);
@@ -286,9 +287,9 @@ export const SubagentParams = Type.Object(ModelTopLevelProperties);
 // Replaces workflow scripts when disabledFeatures lists "workflow-scripts"; the executor validates step shapes and placeholders strictly.
 const StructuredTask = { type: "object", properties: { agent: { type: "string", minLength: 1 }, task: { type: "string" }, cwd: { type: "string" }, model: { type: "string" } }, required: ["agent", "task"], additionalProperties: false };
 const StructuredWorkflowProperties = {
-	action: Type.Optional(Type.String({ minLength: 1, description: "Management/control only; omit for execution. Discover actions with {action:\"guide\",options:{topic:\"tool-reference\"}}." })),
+	action: Type.Optional(Type.String({ minLength: 1, description: "Management/control only; omit for execution. Actions: docs/tool-reference.md." })),
 	task: Type.Optional(Type.String({ description: "One-child task with agent, or the original request ({task}) with chain/tasks." })),
-	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: StructuredTask, description: "Parallel children; results in order." })),
+	tasks: Type.Optional(Type.Unsafe({ type: "array", minItems: 1, items: { ...StructuredTask, properties: { ...StructuredTask.properties, label: launchLabel } } })),
 	// Flattened step: {agent, task?, as?} or {parallel}; no object-shape union for provider converters.
 	chain: Type.Optional(Type.Unsafe({
 		type: "array",

@@ -13,6 +13,7 @@ import {
 } from "../../src/intercom/native-supervisor-channel.ts";
 import { SUPERVISOR_REPLY_ENTRY_TYPE, SUPERVISOR_REQUEST_MESSAGE_TYPE } from "../../src/intercom/supervisor-ui.ts";
 import { recordSessionReplacement } from "../../src/shared/session-succession.ts";
+import { currentCompletionOwnerId } from "../../src/shared/completion-owner.ts";
 import { ASYNC_DIR, INTERCOM_DETACH_REQUEST_EVENT, type SubagentState } from "../../src/shared/types.ts";
 
 const createdChannels: string[] = [];
@@ -1023,6 +1024,48 @@ describe("native supervisor channel", () => {
 		}
 	});
 
+	it("leaves asks from runs a replaced session started after the switch to the Pi that reopened it", async () => {
+		const previousFile = path.join(os.tmpdir(), `previous-${randomUUID()}.jsonl`);
+		const currentFile = path.join(os.tmpdir(), `current-${randomUUID()}.jsonl`);
+		recordSessionReplacement(currentFile, previousFile);
+		const switchedAt = Date.now();
+		const writeRun = (startedAt: number, completionOwnerId: string) => {
+			const runId = `run-${randomUUID()}`;
+			fs.mkdirSync(path.join(ASYNC_DIR, runId), { recursive: true });
+			fs.writeFileSync(path.join(ASYNC_DIR, runId, "status.json"), JSON.stringify({ runId, sessionId: previousFile, completionOwnerId, mode: "single", state: "running", startedAt }));
+			createdChannels.push(path.join(ASYNC_DIR, runId));
+			return runId;
+		};
+		const beforeRun = writeRun(switchedAt - 60_000, "other-pi");
+		const afterRun = writeRun(switchedAt + 60_000, "other-pi");
+		// The runner records its own start, which can land after a switch that followed the launch.
+		const launchedHereRun = writeRun(switchedAt + 60_000, currentCompletionOwnerId());
+		const runtimeId = `session-${randomUUID()}`;
+		const beforeAsk = writeRequest({ sessionId: runtimeId, runId: beforeRun });
+		const afterAsk = writeRequest({ sessionId: runtimeId, runId: afterRun });
+		const launchedHereAsk = writeRequest({ sessionId: runtimeId, runId: launchedHereRun });
+		const tools = new Map<string, { execute: (_id: string, params: { action: string; replyTo?: string; message?: string }) => Promise<unknown> }>();
+		const sent: Array<{ details?: { id?: string } }> = [];
+		const ctx = { cwd: process.cwd(), hasUI: false, sessionManager: { getSessionId: () => `session-${randomUUID()}`, getSessionFile: () => currentFile, getEntries: () => [] } };
+		const pi = {
+			getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+			registerTool: (tool: { name: string; execute: (_id: string, params: { action: string; replyTo?: string; message?: string }) => Promise<unknown> }) => { tools.set(tool.name, tool); },
+			sendMessage: (message: { details?: { id?: string } }) => { sent.push(message); },
+			appendEntry: () => {},
+			getSessionName: () => "shared-name",
+		};
+		const channel = createNativeSupervisorChannel(pi as never, makeState(currentFile, ctx));
+
+		try {
+			channel.start();
+			assert.deepEqual(sent.map((message) => message.details?.id).sort(), [beforeAsk, launchedHereAsk].sort());
+			await assert.rejects(() => channel.runParentAction({ action: "reply", replyTo: afterAsk, message: "Not mine" }));
+			assert.equal(fs.existsSync(replyFile(afterRun, afterAsk)), false);
+		} finally {
+			channel.dispose();
+		}
+	});
+
 	it("keeps an installed intercom tool and still exposes a native supervisor reply path", async () => {
 		const currentSessionId = `session-${randomUUID()}`;
 		const runId = `run-${randomUUID()}`;
@@ -1109,8 +1152,8 @@ describe("native supervisor channel", () => {
 			assert.equal(sent[0]?.customType, SUPERVISOR_REQUEST_MESSAGE_TYPE);
 			assert.match(sent[0]?.content ?? "", /Subagent requests a structured supervisor interview\./);
 			assert.match(sent[0]?.content ?? "", /Should this change be applied\?/);
-			assert.ok(sent[0]?.content?.includes(`Reply with: subagent({ action: "reply", replyTo: "${requestId}", message: "..." })`));
-			assert.ok(sent[0]?.content?.includes(`Live guidance: subagent({ action: "steer", id: "${runId}", message: "...", options: { index: 2 } }) (Reply to the pending request first.)`));
+			assert.ok(sent[0]?.content?.includes(`Reply with: subagent_reply({replyTo:"${requestId}", message:"..."})`));
+			assert.ok(sent[0]?.content?.includes(`Live guidance: subagent_steer({id:"${runId}", message:"...", index:2}) (Reply to the pending request first.)`));
 			assert.doesNotMatch(sent[0]?.content ?? "", /Child intercom target:|child-worker/);
 			assert.deepEqual(sent[0]?.details, {
 				id: requestId,
@@ -1123,7 +1166,7 @@ describe("native supervisor channel", () => {
 				childTarget: "child-worker",
 				interview: { approved: "boolean", rationale: "string" },
 				requestBody: "Should this change be applied?",
-				replyHint: `subagent({ action: "reply", replyTo: "${requestId}", message: "..." })`,
+				replyHint: `subagent_reply({replyTo:"${requestId}", message:"..."})`,
 			});
 
 			await channel.runParentAction({
@@ -1182,7 +1225,7 @@ describe("native supervisor channel", () => {
 		assert.equal(sent.length, 1);
 		assert.match(sent[0]?.content ?? "", /Structured response requested/);
 		assert.match(sent[0]?.content ?? "", /"approved": "boolean"/);
-		assert.match(sent[0]?.content ?? "", new RegExp(`replyTo: "${requestId}"`));
+		assert.match(sent[0]?.content ?? "", new RegExp(`replyTo:"${requestId}"`));
 		assert.equal(sent[0]?.details?.requestBody, "");
 	});
 

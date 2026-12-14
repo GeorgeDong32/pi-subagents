@@ -140,6 +140,9 @@ export interface PresentationAgentRow extends PresentationTiming {
 	checklistSummary?: string;
 	/** Pre-formatted workflow checklist bottleneck for wrapper rows (native drawing). */
 	checklistBottleneck?: string;
+	/** The child's task summary, drawn after the state word. Decorative: a row it pushes past the frame
+	 * width must still be reported untruncated, or the host keeps the async workflow tree expanded. */
+	task?: string;
 }
 
 export type PresentationFleetRow =

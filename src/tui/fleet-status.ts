@@ -2,14 +2,15 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type EditorComponent, isKeyRelease, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { snapshotExternalRuns } from "../api/external-runs.ts";
 import { formatModelThinking } from "../shared/formatters.ts";
+import { formatToolUseStat } from "../shared/run-facts.ts";
 import type { AsyncJobState, AsyncJobStep, FleetViewPlacement, HerdrProjectPaneSnapshot, HostStepState, HostStepVerdict, NestedRunSummary, NestedStepSummary, SubagentState } from "../shared/types.ts";
-import { projectAsyncWorkflowRows, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
+import { projectAsyncWorkflowRows, workflowChildOwners, workflowOwnerRunId, type AsyncStatusWorkflowRow } from "../runs/shared/async-status-projection.ts";
 import { contextModeLabel } from "../runs/shared/context-mode.ts";
 import { formatWorkflowJsonPreview } from "../workflows/scripted-workflow.ts";
 import { hostStepReportName, hostStepVerdictLabel } from "../runs/shared/host-step-status.ts";
 import { isStaleExtensionContextError } from "../shared/extension-context.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
-import { inlineWorkflowRenderKey } from "./render.ts";
+import { inlineWorkflowRenderKey, stepTaskSummary } from "./render.ts";
 import { runningTone } from "./running-tone.ts";
 import { childThinkingLevel, type ThinkingLevel } from "../shared/model-info.ts";
 import { formatWorkflowChecklistBottleneck, formatWorkflowChecklistPhase, formatWorkflowChecklistSummary, projectWorkflowChecklist, type WorkflowChecklistPhase, type WorkflowChecklistProjection } from "../workflows/workflow-checklist.ts";
@@ -66,6 +67,8 @@ type FleetStatusEntry = {
 	displayLabel?: string;
 	modelThinking?: string;
 	description?: string;
+	/** The child's task summary shown on its row, from the same source as the async status card. */
+	task?: string;
 	startedAt: number;
 	tokens: number;
 	window?: number;
@@ -211,7 +214,8 @@ function drawAgentRow(row: PresentationAgentRow, width: number, theme: Theme, no
 	const checklist = row.checklistSummary !== undefined
 		? ` · checklist ${row.checklistSummary}${row.checklistBottleneck ? ` · bottleneck ${row.checklistBottleneck}` : ""}`
 		: "";
-	const left = `${prefix} ${rowGlyph(row.selected === true, " ", theme)} ${theme.fg(fleetAgentIdentityColor(row.agentIdentity), agent)} · ${row.state}${checklist}`;
+	const head = `${prefix} ${rowGlyph(row.selected === true, " ", theme)} ${theme.fg(fleetAgentIdentityColor(row.agentIdentity), agent)} · ${row.state}${checklist}`;
+	const left = `${head}${row.task ? ` · ${row.task}` : ""}`;
 	const elapsed = now - (row.startedAt ?? now);
 	const rightText = row.projectPane
 		? `${row.projectPane.summary ?? "—"} · ${formatFleetElapsed(now - row.projectPane.refreshedAt)} ago`
@@ -219,7 +223,7 @@ function drawAgentRow(row: PresentationAgentRow, width: number, theme: Theme, no
 			? formatFleetElapsed(elapsed)
 			: `${formatFleetElapsed(elapsed)} · ${row.workflowWrapperUsageOnChildren ? "usage on child rows" : formatFleetTokens(row.usage?.tokens ?? 0, row.usage?.window)}`;
 	const right = theme.fg("dim", rightText);
-	const unclipped = `${left} ${right}`;
+	const unclipped = `${head} ${right}`;
 	return { line: rightAlign(left, right, width), unclipped };
 }
 
@@ -307,9 +311,10 @@ function fleetAgentFrameRow(entry: FleetStatusEntry, selected: boolean, branch?:
 		...(selected ? { selected: true } : {}),
 		startedAt: entry.startedAt,
 		...(entry.displayLabel ? { displayLabel: entry.displayLabel } : {}),
+		...(entry.task ? { task: entry.task } : {}),
 		...(entry.workflowWrapper && entry.workflowChecklist ? {
 			checklistSummary: formatWorkflowChecklistSummary(entry.workflowChecklist),
-			...(entry.workflowChecklist.bottleneck ? { checklistBottleneck: formatWorkflowChecklistBottleneck(entry.workflowChecklist.bottleneck) } : {}),
+			...(entry.workflowChecklist.bottleneck ? { checklistBottleneck: formatWorkflowChecklistBottleneck(entry.workflowChecklist.bottleneck, { toolStat: formatToolUseStat }) } : {}),
 		} : {}),
 	};
 }
@@ -666,9 +671,9 @@ function asyncJobIdentityCandidates(job: AsyncJobState): string[] {
 	return [...new Set([job.workflowKey, job.asyncId].filter((value): value is string => typeof value === "string" && value.length > 0))];
 }
 
-function linkedWorkflowParentKey(parentWorkflowRunId: string | undefined, activeWorkflowKeys: ReadonlySet<string>): string | undefined {
-	if (!parentWorkflowRunId) return undefined;
-	const parentKey = `async:${parentWorkflowRunId}`;
+function linkedWorkflowParentKey(ownerRunId: string | undefined, activeWorkflowKeys: ReadonlySet<string>): string | undefined {
+	if (!ownerRunId) return undefined;
+	const parentKey = `async:${ownerRunId}`;
 	return activeWorkflowKeys.has(parentKey) ? parentKey : undefined;
 }
 
@@ -712,17 +717,18 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	const activeWorkflowKeys = new Set([...state.asyncJobs.values()]
 		.filter((job) => job.mode === "workflow" && isActiveState(job.status))
 		.map((job) => `async:${job.asyncId}`));
+	const childOwners = workflowChildOwners(state.asyncJobs.values());
 	const materializedChildrenByWorkflow = new Map<string, Set<string>>();
 	for (const job of state.asyncJobs.values()) {
 		if (!isActiveState(job.status) || !job.parentWorkflowRunId) continue;
-		const parentKey = linkedWorkflowParentKey(job.parentWorkflowRunId, activeWorkflowKeys);
+		const parentKey = linkedWorkflowParentKey(workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, childOwners), activeWorkflowKeys);
 		if (!parentKey) continue;
 		const childIds = materializedChildrenByWorkflow.get(parentKey) ?? new Set<string>();
 		for (const identity of asyncJobIdentityCandidates(job)) childIds.add(identity);
 		materializedChildrenByWorkflow.set(parentKey, childIds);
 	}
 	for (const control of state.foregroundControls.values()) {
-		const linkedParentKey = linkedWorkflowParentKey(control.parentWorkflowRunId, activeWorkflowKeys);
+		const linkedParentKey = linkedWorkflowParentKey(workflowOwnerRunId(control.runId, control.parentWorkflowRunId, childOwners), activeWorkflowKeys);
 		if (control.activeChildren) {
 			const nestedChildren = control.nestedChildren ?? [];
 			const nestedChildrenByParentStep = new Map<number, NestedRunSummary[]>();
@@ -736,12 +742,14 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 				const modelThinking = formatModelThinking(child.model, child.thinking) || undefined;
 				const childNestedChildren = nestedChildrenByParentStep.get(child.index)
 					?? (control.activeChildren.size === 1 && nestedChildren.length ? nestedChildren : undefined);
+				const task = stepTaskSummary({ sessionName: child.sessionName }, child.agent);
 				entries.push({
 					key: `foreground-active:${control.runId}:${child.index}`,
 					...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
 					agent: child.agent,
 					...(modelThinking ? { modelThinking } : {}),
 					description: foregroundDescription(control, child.description),
+					...(task ? { task } : {}),
 					startedAt: child.startedAt,
 					tokens: child.tokens ?? 0,
 					...(child.window !== undefined ? { window: child.window } : {}),
@@ -752,12 +760,14 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 			continue;
 		}
 		const modelThinking = formatModelThinking(control.model, control.thinking) || undefined;
+		const task = stepTaskSummary({ sessionName: control.sessionName }, control.currentAgent);
 		entries.push({
 			key: `foreground-active:${control.runId}:${control.currentIndex ?? 0}`,
 			...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
 			agent: control.currentAgent ?? control.mode,
 			...(modelThinking ? { modelThinking } : {}),
 			description: foregroundDescription(control, control.description),
+			...(task ? { task } : {}),
 			startedAt: control.startedAt,
 			tokens: control.tokens ?? 0,
 			...(control.window !== undefined ? { window: control.window } : {}),
@@ -769,7 +779,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 	for (const job of state.asyncJobs.values()) {
 		if (!isActiveState(job.status)) continue;
 		const startedAt = job.startedAt ?? job.updatedAt ?? now;
-		const linkedParentKey = linkedWorkflowParentKey(job.parentWorkflowRunId, activeWorkflowKeys);
+		const linkedParentKey = linkedWorkflowParentKey(workflowOwnerRunId(job.asyncId, job.parentWorkflowRunId, childOwners), activeWorkflowKeys);
 		if (job.mode === "workflow") {
 			const latestEmit = job.workflow?.emits?.length ? formatWorkflowJsonPreview(job.workflow.emits.at(-1), 120) : undefined;
 			const workflowSteps = workflowStepsWithoutMaterializedChildren(job.steps, materializedChildrenByWorkflow.get(`async:${job.asyncId}`));
@@ -826,6 +836,8 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 			const index = step.index ?? offset;
 			if (step.status === "pending" && job.mode === "chain" && !job.activeParallelGroup && index !== (job.currentStep ?? 0)) continue;
 			const modelThinking = formatModelThinking(step.model, step.thinking) || undefined;
+			// A labeled step already names itself in its display label.
+			const task = step.label ? undefined : stepTaskSummary(step, step.agent);
 			entries.push({
 				key: `async:${job.asyncId}:${index}`,
 				...(linkedParentKey ? { parentKey: linkedParentKey } : {}),
@@ -833,8 +845,7 @@ export function collectFleetStatusEntries(state: SubagentState): FleetStatusEntr
 				...(step.label ? { displayLabel: `${step.label} (${step.agent})` } : {}),
 				...(modelThinking ? { modelThinking } : {}),
 				description: step.description ?? job.description,
-				...(job.label && !step.label ? { runLabel: job.label } : {}),
-				...(job.workflowKey ? { workflowKey: job.workflowKey } : {}),
+				...(task ? { task } : {}),
 				startedAt: step.startedAt ?? startedAt,
 				tokens: step.tokens?.total ?? (steps.length === 1 ? job.totalTokens?.total ?? 0 : 0),
 				...((step.tokens?.window ?? (steps.length === 1 ? job.totalTokens?.window : undefined)) !== undefined
@@ -954,12 +965,14 @@ export class SubagentFleetStatus {
 		this.entries = collectFleetStatusEntries(this.state);
 		this.workflowSnapshots.clear();
 		if (this.active && !this.inspectorOpen && !this.state.fleetInspectorOpen && this.onWorkflowCoverageChange) {
+			const childOwners = workflowChildOwners(this.state.asyncJobs.values());
 			const childrenByParent = new Map<string, AsyncJobState[]>();
 			for (const child of this.state.asyncJobs.values()) {
-				if (!child.parentWorkflowRunId) continue;
-				const children = childrenByParent.get(child.parentWorkflowRunId) ?? [];
+				const ownerRunId = workflowOwnerRunId(child.asyncId, child.parentWorkflowRunId, childOwners);
+				if (!ownerRunId) continue;
+				const children = childrenByParent.get(ownerRunId) ?? [];
 				children.push(child);
-				childrenByParent.set(child.parentWorkflowRunId, children);
+				childrenByParent.set(ownerRunId, children);
 			}
 			const attachedByParent = new Map<string, FleetStatusEntry[]>();
 			for (const entry of this.entries) {
@@ -1305,6 +1318,7 @@ export class SubagentFleetStatus {
 					entry.state,
 					entry.modelThinking,
 					entry.description,
+					entry.task,
 					entry.external,
 					Math.round((now - entry.startedAt) / 1000),
 					entry.tokens,

@@ -1,5 +1,6 @@
 import { sanitizeDisplayText, truncateDisplayText } from "../../shared/display-text.ts";
 import { formatModelThinking } from "../../shared/formatters.ts";
+import { formatToolUseStat, formatTurnWords } from "../../shared/run-facts.ts";
 import { childThinkingLevel, splitKnownThinkingSuffix, type ThinkingLevel } from "../../shared/model-info.ts";
 import type { AsyncJobState, AsyncJobStep, HostStepFreshness, HostStepMonitorKind, HostStepNode, HostStepState, HostStepVerdict, NestedRunSummary, NestedStepSummary, SubagentRunMode, WorkflowGraphSnapshot, WorkflowPreflightLane, WorkflowPreflight } from "../../shared/types.ts";
 import { HOST_STEP_MAX_COUNT, HOST_STEP_MAX_DETAIL_CHARS, HOST_STEP_MAX_LABEL_CHARS, HOST_STEP_MAX_PROVIDER_CHARS, HOST_STEP_MAX_REASON_CHARS, HOST_STEP_MAX_REF_CHARS, HOST_STEP_MAX_ROLE_CHARS, HOST_STEP_MAX_TARGET_CHARS, hostStepReportName, parseHostStepNode, validHostStepNodes } from "./host-step-status.ts";
@@ -520,8 +521,8 @@ function workflowStepActivity(step: AsyncJobStep): string | undefined {
 	if (step.currentPath) return step.currentPath.split(/[\\/]/).at(-1);
 	if (step.activityState === "needs_attention") return "needs attention";
 	if (step.activityState === "active_long_running") return "long-running";
-	if (step.turnCount !== undefined) return `${step.turnCount} turns`;
-	if (step.toolCount !== undefined) return `${step.toolCount} tools`;
+	if (step.turnCount !== undefined) return formatTurnWords(step.turnCount);
+	if (step.toolCount !== undefined) return formatToolUseStat(step.toolCount);
 	return undefined;
 }
 
@@ -602,6 +603,27 @@ function projectWorkflowGraphRow(node: WorkflowGraphSnapshot["nodes"][number], p
 		state: workflowGraphRowState(node.status),
 		...(preflight ? { preflight } : {}),
 	};
+}
+
+/**
+ * Child run id -> the workflow run whose `workflowChildren` lists it. A reload stops a workflow run and
+ * continues it as a new one, while the child keeps the stopped run's id, so the run that lists a child is
+ * the authority for the card it belongs under.
+ */
+export function workflowChildOwners(jobs: Iterable<AsyncJobState>): Map<string, string> {
+	const owners = new Map<string, string>();
+	for (const job of jobs) {
+		if (job.mode !== "workflow") continue;
+		for (const child of job.workflowChildren?.children ?? []) {
+			if (typeof child.runId === "string" && child.runId) owners.set(child.runId, job.asyncId);
+		}
+	}
+	return owners;
+}
+
+/** The workflow run a delegated run belongs to: the run that lists it, else the id it was launched under. */
+export function workflowOwnerRunId(runId: string, parentWorkflowRunId: string | undefined, owners: ReadonlyMap<string, string>): string | undefined {
+	return owners.get(runId) ?? parentWorkflowRunId;
 }
 
 /** Project authoritative workflow facts into compact rows, annotated by preflight hints. */
