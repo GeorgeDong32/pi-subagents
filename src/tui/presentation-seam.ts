@@ -229,6 +229,8 @@ export interface PresentationAsyncJobSection {
 		glyph?: string;
 		/** Theme-applied context badge (native formula output). */
 		contextBadge?: string;
+		/** Theme-applied model and thinking badge shared by the run's steps (native formula output); empty when they differ. */
+		modelBadge?: string;
 		/** Workflow child identity (workflowKey ?? asyncId) for tree lines. */
 		identity?: string;
 		/** Pre-composed single-line summary (progressive tier; width-exact). */

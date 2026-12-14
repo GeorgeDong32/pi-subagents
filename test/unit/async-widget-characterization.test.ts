@@ -55,7 +55,8 @@ function mount(jobs: AsyncJobState[], options: { collapsed?: boolean; expanded?:
 			getToolsExpanded: () => options.expanded === true,
 		},
 	} as unknown as ExtensionContext;
-	renderWidget(ctx, jobs, options.collapsed === true, "adaptive", options.seamDraw as never);
+	// Upstream's fifth argument is `fleetCommand`; the fork's seam dispatcher rides sixth.
+	renderWidget(ctx, jobs, options.collapsed === true, "adaptive", false, options.seamDraw);
 	const factory = widgetFactory as (tui: unknown, theme: unknown) => WidgetHarness;
 	const component = factory({ requestRender() {} }, theme as never);
 	return {
@@ -93,7 +94,7 @@ describe("async widget characterization", () => {
 			], { collapsed: true });
 			const lines = component.render(80);
 			assert.equal(lines.length, 1);
-			assert.match(lines[0]!, /subagents \(1\/3 running \d+s, 1 queued, 1 failed\)/, `actual: ${lines[0]}`); // upstream v0.82: elapsed suffix in the single-line summary
+			assert.match(lines[0]!, /subagents \(1 agents? running \d+s, 1 queued, 1 failed\)/, `actual: ${lines[0]}`); // upstream v0.82: elapsed suffix; post-v0.90.0: "N agent(s) running" instead of "N/M running"
 			assert.equal(lines[0]!.length, 80, "single line padded to the render width");
 			assert.equal(lines[0]!.length <= 80, true);
 		} finally {
@@ -371,6 +372,20 @@ describe("async widget through the presentation seam", () => {
 					] }),
 					job({ asyncId: "solo", description: "side work", currentTool: "Read" }),
 				], true],
+				// Multi-item layout, post-v0.90.0: an expanded workflow with a materialized child is one card
+				// (widgetWorkflowCardLines), and a run's head carries its steps' shared model badge.
+				["expanded workflow with a child beside another run", [
+					job({ asyncId: "wf", mode: "workflow", steps: [{ index: 0, agent: "writer", workflowKey: "write", status: "running" }] }),
+					job({ asyncId: "child-1", mode: "single", parentWorkflowRunId: "wf", workflowKey: "write", description: "write the report" }),
+					job({ asyncId: "solo", description: "side work", currentTool: "Read" }),
+				], true],
+				["expanded workflow card beside a run with a shared step model", [
+					job({ asyncId: "wf", mode: "workflow", steps: [
+						{ index: 0, agent: "scout", workflowKey: "scout", status: "complete", description: "inventory", model: "m/scout-x", thinking: "low" },
+						{ index: 1, agent: "writer", workflowKey: "write", status: "running", description: "draft", model: "m/scout-x", thinking: "low" },
+					] }),
+					job({ asyncId: "solo", description: "side work", currentTool: "Read", steps: [{ index: 0, agent: "solo", status: "running", model: "m/scout-x", thinking: "low" }] }),
+				], true],
 			];
 			const longTaskNative = mount(cases[2]![1], { expanded: true }).render(100).join("\n");
 			assert.ok(longTaskNative.includes(LONG_TASK.slice(-24)), "long fixture discriminates: full task lines wrap, compact would cut the tail");
@@ -379,6 +394,8 @@ describe("async widget through the presentation seam", () => {
 				const throughSeam = mount(jobs, { expanded, seamDraw: drawNativeAsyncFrame as never }).render(100);
 				assert.deepEqual(throughSeam, native, name);
 			}
+			const badgeNative = mount(cases[5]![1], { expanded: true }).render(100).join("\n");
+			assert.ok(badgeNative.includes("(m/scout-x · thinking low)"), "the model fixture discriminates: a run head carries the steps' shared model badge");
 		} finally {
 			Date.now = originalNow;
 			restoreTerminal();

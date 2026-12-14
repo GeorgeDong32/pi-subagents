@@ -3641,7 +3641,7 @@ function asyncJobSection(job: AsyncJobState, rowKey: string, input: AsyncFramePr
 				`  ${input.theme.fg("dim", `⎿  ${widgetActivity(job)}`)}`,
 				...widgetLaneDetailLines(job, input.theme, projection),
 				...workflowChecklistWidgetLines(widgetChecklistWithoutMaterializedChildren(projection), input.theme, "  ", input.expanded, input.frame, { includeItemErrors: !input.expanded || !job.steps?.length, liveWidget: true }),
-				...widgetParallelAgentDetails(job, input.theme, input.expanded, input.width, input.frame, input.fullTask),
+				...widgetParallelAgentDetails(job, input.theme, input.expanded, Math.max(0, input.width - 4), input.frame, input.fullTask, projection.sessionCwd),
 			], true);
 	const childrenLines = materializedWidgetChildLines(job, input.theme, input.width, input.expanded, input.frame, input.projectionFor, input.fullTask);
 	return {
@@ -3660,6 +3660,7 @@ function asyncJobSection(job: AsyncJobState, rowKey: string, input: AsyncFramePr
 			contextBadge: contextModeBadge(input.theme, job.context),
 			identity: job.workflowKey ?? job.asyncId,
 			...(compactWorkflow ? { itemHeadLine: compactWorkflowHeaderLine(job, input.theme, input.width) } : {}),
+			modelBadge: widgetJobModelBadge(input.theme, projection.steps) || undefined,
 		},
 		rows,
 		children: [],
@@ -3741,10 +3742,16 @@ export function projectAsyncWidgetFrame(input: Omit<AsyncFrameProjectInput, "ful
 		const job = visible[0]!;
 		const projection = input.projectionFor(job);
 		const section = asyncJobSection(job, `async:${job.asyncId}`, sectionInput);
-		const childLines = section.childrenLines ?? [];
-		const card = !input.expanded && !projection.children?.length
-			? compactSingleWidgetLines(job, input.theme, input.width, input.frame, projection)
-			: buildSingleWidgetLines(job, input.theme, input.width, input.expanded, input.frame, projection, childLines.length, sectionInput.fullTask);
+		// An expanded workflow with a checklist or materialized children is one card whose child rows come
+		// from buildSingleWidgetLines itself; every other single job is the card followed by child lines.
+		const workflowCard = input.expanded && job.mode === "workflow" && (Boolean(projection.checklist?.total) || Boolean(projection.children?.length));
+		if (workflowCard) section.childrenLines = undefined;
+		const childLines = workflowCard ? [] : section.childrenLines ?? [];
+		const card = workflowCard
+			? buildSingleWidgetLines(job, input.theme, input.width, true, input.frame, projection, 0, sectionInput.fullTask)
+			: !input.expanded && !projection.children?.length
+				? compactSingleWidgetLines(job, input.theme, input.width, input.frame, projection)
+				: buildSingleWidgetLines(job, input.theme, input.width, input.expanded, input.frame, projection, childLines.length, sectionInput.fullTask);
 		// Same two flags buildSingleWidgetLines uses to decide whether its second line is the summary.
 		const compactWorkflow = (!input.expanded || projection.inlineFleetCovered === true) && job.mode === "workflow";
 		const checklistPrimary = !input.expanded && job.mode === "workflow" && projection.checklist !== undefined;
@@ -3755,10 +3762,22 @@ export function projectAsyncWidgetFrame(input: Omit<AsyncFrameProjectInput, "ful
 		jobs.push(section);
 	} else {
 		for (const job of visible) {
+			const projection = input.projectionFor(job);
 			const section = asyncJobSection(job, `async:${job.asyncId}`, sectionInput);
-			const stats = widgetStats(job, input.theme, input.projectionFor(job), !input.expanded);
-			if (!section.header.compactWorkflow) {
-				section.header.itemHeadLine = `${widgetStatusGlyph(job, input.theme, input.frame)} ${themeBold(input.theme, widgetJobName(job))}${contextModeBadge(input.theme, job.context)}${stats ? ` ${input.theme.fg("dim", "·")} ${stats}` : ""}`;
+			if (input.expanded && job.mode === "workflow" && (projection.checklist?.total || projection.children?.length)) {
+				// The card is built to the width left over under the tree prefix and carries its own lanes.
+				const card = widgetWorkflowCardLines(job, input.theme, Math.max(0, input.width - 4), input.frame, projection);
+				section.header.itemHeadLine = card[0]!;
+				section.rows = asyncDetailRows(card.slice(1), false);
+				section.childrenLines = undefined;
+			} else if (!section.header.compactWorkflow) {
+				const stats = widgetStats(job, input.theme, projection, !input.expanded);
+				section.header.itemHeadLine = fitOptionalSegment(
+					Math.max(0, input.width - 4),
+					`${widgetStatusGlyph(job, input.theme, input.frame)} ${themeBold(input.theme, widgetJobName(job))}${contextModeBadge(input.theme, job.context)}`,
+					widgetJobModelBadge(input.theme, projection.steps),
+					stats ? ` ${input.theme.fg("dim", "·")} ${stats}` : "",
+				);
 			}
 			jobs.push(section);
 		}
