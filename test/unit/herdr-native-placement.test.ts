@@ -86,12 +86,12 @@ describe("pane-native Herdr placement public contracts", { skip: process.platfor
 	it("propagates resolved placement into the detached native child launch", () => {
 		const built = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine, cwd: machine.cwd, tools: ["read"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/local/repo", id: "run-route", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} });
 		assert.deepEqual(built.session.machine, machine); assert.equal(built.session.cwd, machine.cwd);
-		assert.deepEqual(built.session.remoteResources?.toolCeiling, ["read"]);
+		assert.deepEqual(built.session.remoteResources?.toolCeiling, ["read", "obs_recall"]);
 	});
 
 	it("sends a remote fanout child every subagent tool name in its tool ceiling, so both ends need the typed tools", () => {
 		const built = buildRunnerChildLaunch({ agent: "worker", task: "inspect", machine, cwd: machine.cwd, tools: ["read", "subagent"], inheritProjectContext: true, inheritGlobalContext: true, inheritSkills: false }, { cwd: "/local/repo", id: "run-route", flatIndex: 0 }, { sessionEnabled: true, watchdogStatus() {} });
-		assert.deepEqual(built.session.remoteResources?.toolCeiling, ["read", "subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"]);
+		assert.deepEqual(built.session.remoteResources?.toolCeiling, ["read", "subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow", "obs_recall"]);
 	});
 
 	it("skips a non-mandatory required child extension for a placed child but still refuses a mandatory one", () => {

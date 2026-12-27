@@ -376,9 +376,21 @@ export function resolvePiLaunchToolPlan(
 		(input.mcpDirectTools?.length ?? 0) > 0 ||
 		allowedToolSet !== undefined;
 	const internalTools = (input.structuredOutput ? ["structured_output"] : []).filter((tool) => !excludedToolSet.has(tool));
+	// pi-claude-code-core collapses large `read`/`bash` results behind a placeholder
+	// that points at `obs_recall`; a child that may read needs it in the allowlist or
+	// it re-reads the whole file. It is allowed, never required: a foreground child
+	// without core, or a session where the tool is absent, must still launch.
+	const companionTools =
+		effectiveDeclaredBuiltinTools.includes("read") &&
+		!effectiveDeclaredBuiltinTools.includes("obs_recall") &&
+		!excludedToolSet.has("obs_recall") &&
+		(!allowedToolSet || allowedToolSet.has("obs_recall"))
+			? ["obs_recall"]
+			: [];
 	const effectiveToolAllowlist = [
 		...new Set([
 			...effectiveDeclaredBuiltinTools,
+			...companionTools,
 			...effectiveMcpTools,
 			...internalTools,
 		]),

@@ -44,8 +44,8 @@ describe("child tool plan with Pi built-in MCP", () => {
 		const plan = resolvePiLaunchToolPlan({ tools: ["read"], mcpDirectTools: ["docs"], runtimeSnapshotHost: host });
 		const granted = ["mcp__docs__search_pages", "mcp__docs__fetch"];
 		assert.deepEqual(plan.builtinMcpTools, granted.map((name) => ({ name, selector: "docs" })));
-		assert.deepEqual(plan.effectiveToolAllowlist, ["read", ...granted]);
-		assert.deepEqual(plan.requiredChildTools, ["read", ...granted]);
+		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "obs_recall", ...granted]);
+		assert.deepEqual(plan.requiredChildTools, ["read", ...granted], "obs_recall is a companion of read, not a requirement");
 	});
 
 	it("grants one tool for a tool selector and applies exclusions", () => {
@@ -108,7 +108,7 @@ describe("child tool plan", () => {
 			assert.equal(plan.effectiveToolAllowlist.includes("watchdog_diff"), false);
 		}
 		const bundledReviewer = resolvePiLaunchToolPlan({ tools: ["read", "watchdog_diff", "contact_supervisor"], agentName: "reviewer" });
-		assert.deepEqual(bundledReviewer.effectiveToolAllowlist, ["read", "watchdog_diff", "contact_supervisor"]);
+		assert.deepEqual(bundledReviewer.effectiveToolAllowlist, ["read", "watchdog_diff", "contact_supervisor", "obs_recall"]);
 	});
 
 	it("fails a launch that selects MCP tools from the adapter's runtime snapshot", () => {
@@ -128,8 +128,25 @@ describe("child tool plan declared tools", () => {
 	it("keeps every declared core tool, so the child registry decides what exists", () => {
 		const plan = resolvePiLaunchToolPlan({ tools: ["read", "grep", "find", "ls", "bash"], agentName: "verifier" });
 		assert.deepEqual(plan.declaredBuiltinTools, ["read", "grep", "find", "ls", "bash"]);
-		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "grep", "find", "ls", "bash"]);
+		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "grep", "find", "ls", "bash", "obs_recall"]);
 		assert.deepEqual(plan.requiredChildTools, ["read", "grep", "find", "ls", "bash"]);
+	});
+
+	it("allows obs_recall beside read without requiring it, honoring exclusions and ceilings", () => {
+		const plain = resolvePiLaunchToolPlan({ tools: ["read", "grep"] });
+		assert.deepEqual(plain.effectiveToolAllowlist, ["read", "grep", "obs_recall"]);
+		assert.deepEqual(plain.requiredChildTools, ["read", "grep"], "allowed but never required: a child without core still launches");
+		assert.deepEqual(plain.declaredBuiltinTools, ["read", "grep"], "the declaration is not rewritten");
+		assert.deepEqual(resolvePiLaunchToolPlan({ tools: ["grep"] }).effectiveToolAllowlist, ["grep"], "no read, no companion");
+		assert.deepEqual(resolvePiLaunchToolPlan({ tools: ["read", "grep"], excludeTools: ["obs_recall"] }).effectiveToolAllowlist, ["read", "grep"]);
+		const ceiling = { version: 1 as const, denyExtensions: false, sources: ["test"] };
+		assert.deepEqual(resolvePiLaunchToolPlan({ tools: ["read", "grep"], capabilityCeiling: { ...ceiling, allowedTools: ["read", "grep"] } }).effectiveToolAllowlist, ["read", "grep"]);
+		assert.deepEqual(resolvePiLaunchToolPlan({ tools: ["read", "grep"], capabilityCeiling: { ...ceiling, allowedTools: ["read", "grep", "obs_recall"] } }).effectiveToolAllowlist, ["read", "grep", "obs_recall"]);
+		const explicit = resolvePiLaunchToolPlan({ tools: ["read", "obs_recall"] });
+		assert.deepEqual(explicit.effectiveToolAllowlist, ["read", "obs_recall"]);
+		assert.deepEqual(explicit.requiredChildTools, ["read", "obs_recall"], "an explicit declaration stays required");
+		assert.deepEqual(resolvePiLaunchToolPlan({ tools: ["bash"], requireReadTool: true }).effectiveToolAllowlist, ["read", "bash", "obs_recall"]);
+		assert.deepEqual(resolvePiLaunchToolPlan({}).effectiveToolAllowlist, [], "no allowlist: nothing to plan");
 	});
 
 	it("grants command observation only when explicitly declared", () => {
@@ -185,7 +202,7 @@ describe("child tool plan declared tools", () => {
 
 	it("still plans a plain tool list whose names contain hyphens", () => {
 		const plan = resolvePiLaunchToolPlan({ tools: ["bash", "codemode", "fixture-search"], requireReadTool: true, agentName: "modifier-repro" });
-		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "bash", "codemode", "fixture-search"]);
+		assert.deepEqual(plan.effectiveToolAllowlist, ["read", "bash", "codemode", "fixture-search", "obs_recall"]);
 		assert.deepEqual(plan.requiredChildTools, ["read", "bash", "codemode", "fixture-search"]);
 	});
 
@@ -196,7 +213,7 @@ describe("child tool plan declared tools", () => {
 			{ capabilityCeiling: { version: 1 as const, denyExtensions: true, sources: ["test"] } },
 		]) {
 			const plan = resolvePiLaunchToolPlan({ tools, ...configuration });
-			assert.deepEqual(plan.effectiveToolAllowlist, tools);
+			assert.deepEqual(plan.effectiveToolAllowlist, [...tools, "obs_recall"]);
 			assert.deepEqual(plan.requiredChildTools, tools);
 		}
 		const restricted = resolvePiLaunchToolPlan({
@@ -224,7 +241,7 @@ describe("child tool plan declared tools", () => {
 		const nine = ["subagent", "subagent_agents", "subagent_status", "subagent_steer", "subagent_resume", "subagent_stop", "subagent_wait", "subagent_reply", "subagent_workflow"];
 		const tools = ["read", "subagent", "contact_supervisor", "grep"];
 		const plan = resolvePiLaunchToolPlan({ tools });
-		assert.deepEqual(plan.effectiveToolAllowlist, ["read", ...nine, "contact_supervisor", "grep"]);
+		assert.deepEqual(plan.effectiveToolAllowlist, ["read", ...nine, "contact_supervisor", "grep", "obs_recall"]);
 		assert.deepEqual(plan.requiredChildTools, ["read", ...nine, "grep"]);
 		assert.equal(plan.fanoutAuthorized, true);
 		for (const restriction of [
@@ -328,7 +345,7 @@ describe("production launch path keeps declared child tools", () => {
 					tools: ["read", "grep", "bash"],
 				});
 				assert.deepEqual(launch.toolPlan.declaredBuiltinTools, ["read", "grep", "bash"]);
-				assert.deepEqual(launch.toolPlan.effectiveToolAllowlist, ["read", "grep", "bash"]);
+				assert.deepEqual(launch.toolPlan.effectiveToolAllowlist, ["read", "grep", "bash", "obs_recall"]);
 				assert.deepEqual(launch.toolPlan.requiredChildTools, ["read", "grep", "bash"]);
 				assert.deepEqual(launch.config.requiredTools, ["read", "grep", "bash"]);
 			}

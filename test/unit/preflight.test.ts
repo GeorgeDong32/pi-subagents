@@ -903,7 +903,7 @@ Project prompt.
 		assert.equal(result.ok, true);
 		if (!result.ok) return;
 		assert.deepEqual(result.contract.tools.excludeTools, ["write", "unknown_tool"]);
-		assert.deepEqual(result.contract.tools.effectiveAllowlist, ["read", "contact_supervisor"]);
+		assert.deepEqual(result.contract.tools.effectiveAllowlist, ["read", "contact_supervisor", "obs_recall"]);
 		assert.match(result.contract.launchContractDigest, /^[a-f0-9]{64}$/);
 	});
 
