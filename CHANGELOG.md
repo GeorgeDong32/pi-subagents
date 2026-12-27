@@ -4,6 +4,8 @@
 
 ### Highlights
 
+- A child whose `tools` allowlist names `read` also gets `obs_recall`, allowed but not required. pi-claude-code-core replaces large results with a placeholder that points at `obs_recall`; without it 25% of collapsed reads were re-read in full. `excludeTools` and capability ceilings still drop it, and a child without core launches as before.
+
 - The one large `subagent` tool and the bundled `pi-subagents` skill are replaced by nine small tools. `subagent` now only starts children; `subagent_agents`, `subagent_status`, `subagent_steer`, `subagent_resume`, `subagent_stop`, `subagent_wait`, `subagent_reply` and `subagent_workflow` do the rest. Every field is declared, so the tools work the same on every model. Rarely used features, such as schedules, missions and agent files, are tools that Pi's tool search loads when they are needed. Once a session delegates, it carries less than a third of the context it did with 0.90. If your AGENTS.md, prompts or permission rules name `subagent` or load the `pi-subagents` skill, see the **Breaking** entry under Changed.
 
 ### Changed
