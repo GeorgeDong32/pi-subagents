@@ -1304,7 +1304,7 @@ describe("subagent prompt runtime", () => {
 		function assertWire(messages: Message[], callId: string, itemId: string | undefined): void {
 			const wire = convertResponsesMessages(model, normalizeContext({ messages }), new Set(["openai", "openai-codex", "opencode"]));
 			assert.deepEqual(wire.filter((item) => item.type === "function_call" || item.type === "function_call_output"), [
-				{ type: "function_call", id: itemId, call_id: callId, name: "read", arguments: '{"path":"README.md"}' },
+				{ type: "function_call", id: itemId, call_id: callId, name: "read", status: "completed", arguments: '{"path":"README.md"}' },
 				{ type: "function_call_output", call_id: callId, output: "file" },
 			]);
 		}

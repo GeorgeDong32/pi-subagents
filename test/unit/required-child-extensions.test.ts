@@ -237,6 +237,13 @@ describe("required child extension loaded identities", () => {
 					createAgentSession: async ({ resourceLoader }: { resourceLoader: DefaultResourceLoader }) => {
 						const entries = resourceLoader.getExtensions().extensions;
 						if (scenario === "Unicode alias loaded" || scenario === "repeated entries") throw new Error("reached session creation");
+					if (scenario === "Unicode collision") {
+						// Pi 1.11.0 stopped replacing a path's Unicode spaces with ASCII spaces, so the alias loads the required
+						// file as written and the decoy at the ASCII spelling must not load in its place.
+						const decoy = fs.realpathSync(path.join(asciiDir, "policy.mjs"));
+						if (entries.some(({ resolvedPath }) => path.isAbsolute(resolvedPath) && fs.realpathSync(resolvedPath) === decoy)) throw new Error("decoy loaded in place of the required extension");
+						throw new Error("reached session creation");
+					}
 						return { session: {
 							bindExtensions: async ({ onError }: { onError: (error: { extensionPath: string; event: string; error: string }) => void }) => {
 								for (const entry of entries) for (const handler of entry.handlers.get("session_start") ?? []) {
@@ -247,7 +254,7 @@ describe("required child extension loaded identities", () => {
 						} };
 					},
 				} as PiCodingAgentModule;
-				const expected = scenario === "Unicode alias loaded" || scenario === "repeated entries" ? /reached session creation/
+				const expected = scenario === "Unicode alias loaded" || scenario === "repeated entries" || scenario === "Unicode collision" ? /reached session creation/
 					: scenario === "startup failure" ? /Required child extension failed during startup/
 					: scenario === "provider failure" ? /Required child extension provider registration failed/ : /Required child extension failed to load/;
 				await rejectsChildCreate(dir, agentDir, pi, launch.session, expected);

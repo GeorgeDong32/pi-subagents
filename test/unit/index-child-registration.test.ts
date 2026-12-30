@@ -129,7 +129,7 @@ describe("subagent extension child mode", () => {
 			// The typed launch tool declares neither field, so Pi's validation refuses both before execution.
 			for (const tool of [tools.parent, tools.fanout]) {
 				for (const field of ["workflowScript", "workflowScriptPath"]) {
-					assert.throws(() => validateToolArguments(tool, { type: "toolCall", id: "model", name: "subagent", arguments: { agent: "scout", task: "t", [field]: "x" } }), /must not have additional properties/);
+					assert.throws(() => validateToolArguments(tool, { type: "toolCall", id: "model", name: "subagent", arguments: { agent: "scout", task: "t", [field]: "x" } }), /Validation failed for tool "subagent":[\s\S]*- (?:workflowScript|workflowScriptPath): unknown field/);
 				}
 			}
 			assert.equal(JSON.stringify(tools.parent.parameters), JSON.stringify(tools.fanout.parameters), "parent and fanout child declare the same launch tool");
@@ -195,8 +195,8 @@ describe("subagent extension child mode", () => {
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(fakePi);
 			if (!registeredTool) throw new Error("tool not registered");
-			for (const op of ["", "guide"]) assert.throws(() => validateToolArguments(registeredTool, { type: "toolCall", id: "blank-op", name: "subagent_agent_edit", arguments: { op, agent: "reviewer" } }), /op: must be equal to one of the allowed values/);
-			assert.throws(() => validateToolArguments(registeredTool, { type: "toolCall", id: "no-op", name: "subagent_agent_edit", arguments: { agent: "reviewer" } }), /op: must have required properties op/);
+			for (const op of ["", "guide"]) assert.throws(() => validateToolArguments(registeredTool, { type: "toolCall", id: "blank-op", name: "subagent_agent_edit", arguments: { op, agent: "reviewer" } }), /op: expected one of \[/);
+			assert.throws(() => validateToolArguments(registeredTool, { type: "toolCall", id: "no-op", name: "subagent_agent_edit", arguments: { agent: "reviewer" } }), /op: missing\b/);
 		`;
 
 		execFileSync(

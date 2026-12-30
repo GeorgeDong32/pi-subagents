@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { describe, it } from "node:test";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, type MarkdownTheme } from "@earendil-works/pi-tui";
 import { renderFleetTranscript } from "../../src/tui/fleet-transcript.ts";
 import { readFleetTranscript } from "../../src/shared/fleet-transcript-reader.ts";
+
+initTheme("dark");
 
 const theme = {
 	fg: (_name: string, text: string) => text,
@@ -128,7 +132,7 @@ describe("Fleet inspector structured transcript", () => {
 			assert.ok(expanded.some((line) => line.includes("$ npm test")));
 			assert.ok(expanded.some((line) => line.includes("line 1")));
 			assert.ok(expanded.some((line) => line.includes("read src/a.ts")));
-			assert.ok(expanded.some((line) => line.includes("const answer: number = 42;")));
+			assert.ok(expanded.map(stripVTControlCharacters).some((line) => line.includes("const answer: number = 42;")));
 			assert.ok(expanded.some((line) => line.includes("x to collapse")));
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
