@@ -120,13 +120,6 @@ export function formatFleetElapsed(ms: number): string {
 	return `${Math.max(0, Math.round(ms / 1000))}s`;
 }
 
-function detailElapsed(row: Pick<AsyncStatusWorkflowRow, "startedAt" | "endedAt" | "durationMs"> & { state: string }): string | undefined {
-	const duration = row.state === "running" && row.startedAt !== undefined
-		? Date.now() - row.startedAt
-		: row.durationMs ?? (row.startedAt !== undefined && row.endedAt !== undefined ? row.endedAt - row.startedAt : undefined);
-	return duration !== undefined ? formatFleetElapsed(duration) : undefined;
-}
-
 export function formatFleetTokens(count: number, window?: number, windowCount = 1): string {
 	const compact = (value: number): string => value >= 1_000_000
 		? `${(value / 1_000_000).toFixed(1)}M`
@@ -319,7 +312,7 @@ function fleetAgentFrameRow(entry: FleetStatusEntry, selected: boolean, branch?:
 	};
 }
 
-function fleetLaneFrameRow(rowKey: string, ownerKey: string, row: AsyncStatusWorkflowRow, branch: "├─" | "└─", fullIndex?: number): PresentationWorkflowLaneRow {
+function fleetLaneFrameRow(rowKey: string, ownerKey: string, row: AsyncStatusWorkflowRow, branch: "├─" | "└─"): PresentationWorkflowLaneRow {
 	return {
 		rowKind: "workflow-lane",
 		rowKey,
@@ -1184,7 +1177,7 @@ export class SubagentFleetStatus {
 			} else if (row.kind === "workflow") {
 				const key = row.fullIndex !== undefined ? `${row.ownerKey}:wf:${row.fullIndex}` : `${row.ownerKey}:wf:overflow`;
 				treeKeyByIndex[index] = key;
-				rows.push(fleetLaneFrameRow(key, row.ownerKey, row.row, row.last ? "└─" : "├─", row.fullIndex));
+				rows.push(fleetLaneFrameRow(key, row.ownerKey, row.row, row.last ? "└─" : "├─"));
 			} else if (row.kind === "workflow-phase") {
 				const key = `${row.ownerKey}:phase:${row.phase.key}`;
 				treeKeyByIndex[index] = key;

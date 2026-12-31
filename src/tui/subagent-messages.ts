@@ -1,5 +1,5 @@
-import { getMarkdownTheme, keyText, type Theme, type ThemeColor } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, MouseRegion, Spacer, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
+import { Container, MouseRegion, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { SUBAGENT_CONTROL_MESSAGE_TYPE } from "../extension/control-notices.ts";
 import { SUBAGENT_STEERING_MESSAGE_TYPE } from "../extension/steering-notices.ts";
 import { parseSupervisorReplyData, parseSupervisorRequestDetails, SUPERVISOR_REPLY_ENTRY_TYPE, SUPERVISOR_REQUEST_MESSAGE_TYPE } from "../intercom/supervisor-ui.ts";
@@ -24,19 +24,6 @@ interface SubagentEntry {
 type Headline = ReadonlyArray<string | { status: string }>;
 
 type MessageKind = "ask" | "reply" | "result" | "attention" | "watchdog";
-
-/**
- * Theme colors for the label. Pi's themes offer few non-status colors that read
- * apart, so asks and attention notices, both a child needing the parent, share one,
- * and replies, the parent's own words, take the quiet text color.
- */
-const KIND_LABEL_COLORS = {
-	ask: "customMessageLabel",
-	attention: "customMessageLabel",
-	reply: "customMessageText",
-	result: "mdLink",
-	watchdog: "toolTitle",
-} as const satisfies Record<MessageKind, ThemeColor>;
 
 interface BlockView {
 	kind: MessageKind;

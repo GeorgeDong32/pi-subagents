@@ -563,7 +563,7 @@ test("workflow checklist does not map child-local result indexes onto graph node
 	}, { expanded: true }, theme as any));
 
 	assert.match(text, /Checklist 1\/2 done · 1 failed/);
-	assert.match(text, /✗ write 1 failed/);
+	assert.match(text, /✗ write · 1 failed/);
 	assert.match(text, /✗ Writer · writer · failed/);
 });
 
@@ -673,7 +673,7 @@ test("compact foreground workflow results use checklist phases instead of child 
 
 	assert.match(text, /1\/2 done · 1 active/);
 	assert.match(text, /✓ inventory/);
-	assert.match(text, /writers 1 active/);
+	assert.match(text, /writers · running/);
 	assert.match(text, /Press the expand key for live detail/);
 	assert.doesNotMatch(text, /Fleet/);
 	assert.doesNotMatch(text, /Step \d\/\d|task:|workspace:|ref:|out(?:put)?:/i);

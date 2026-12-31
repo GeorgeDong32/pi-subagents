@@ -6,6 +6,7 @@
     "lib": ["ES2023"],
     "types": ["node"],
     "noEmit": true,
+    "incremental": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "strict": true,

@@ -389,13 +389,17 @@ describe("Herdr inspector", () => {
 
 	it("keeps a partly typed control line on screen when the dashboard refreshes", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-typed-line-"));
+		const previousTerm = process.env.TERM;
+		process.env.TERM = "xterm-256color";
 		const input = new PassThrough();
 		const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
 		let screen = "";
 		output.on("data", (chunk: Buffer) => { screen += chunk.toString(); });
-		const nextRedraw = () => new Promise<void>((resolve) => {
+		const nextRedraw = (clearsNeeded: number) => new Promise<void>((resolve) => {
+			let clears = 0;
 			const onData = (chunk: Buffer) => {
-				if (!chunk.toString().includes("\x1b[2J")) return;
+				clears += chunk.toString().split("\x1b[2J").length - 1;
+				if (clears < clearsNeeded) return;
 				output.off("data", onData);
 				setImmediate(resolve);
 			};
@@ -405,13 +409,14 @@ describe("Herdr inspector", () => {
 			const { asyncDir, status } = writeRun(root);
 			runInspector(["--async-dir", asyncDir, "--run-id", "run-123", "--refresh-ms", "250"], { input, output });
 			input.write("steer keep going");
-			await nextRedraw();
+			await nextRedraw(2);
 			assert.match(screen.slice(screen.lastIndexOf("\x1b[2J")), /> steer keep going/);
 
 			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({ ...status, state: "complete" }), "utf-8");
-			await nextRedraw();
+			await nextRedraw(1);
 		} finally {
 			input.end();
+			if (previousTerm === undefined) delete process.env.TERM; else process.env.TERM = previousTerm;
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});

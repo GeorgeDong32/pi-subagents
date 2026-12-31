@@ -88,7 +88,11 @@ describe("resolveGlobalNpmRoot", () => {
 		// sh records its pid at once, where a Node fixture could still be booting when the timeout kills it;
 		// exec keeps that pid, so the check below still targets the owned process, not a wrapper.
 		fs.writeFileSync(executable, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
-		assert.equal(await resolveGlobalNpmRoot({ env, timeoutMs: 500 }), null);
+		const lookup = resolveGlobalNpmRoot({ env, timeoutMs: 2_000 });
+		for (let waited = 0; !fs.existsSync(pidFile) && waited < 10_000; waited += 20) {
+			await new Promise<void>((resolve) => setTimeout(resolve, 20));
+		}
+		assert.equal(await lookup, null);
 		const pid = Number(fs.readFileSync(pidFile, "utf8"));
 		for (let waited = 0; waited < 5_000; waited += 20) {
 			try { process.kill(pid, 0); } catch { break; }

@@ -64,9 +64,11 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint index.ts src scripts",
     "test": "npm run test:unit",
+    "test:fast": "node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test $(node scripts/fast-unit-tests.mjs)",
     "test:unit": "node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/*.test.ts",
     "test:integration": "node --experimental-strip-types --import ./test/support/register-loader.mjs --test test/integration/*.test.ts",
-    "test:all": "npm run test:unit && npm run test:integration"
+    "test:all": "npm run test:unit && npm run test:integration",
+    "check:fast": "npm run lint && npm run typecheck && npm run test:fast"
   },
   "pi": {
     "extensions": [
