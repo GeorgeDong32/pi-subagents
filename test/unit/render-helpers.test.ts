@@ -679,7 +679,10 @@ test("compact foreground workflow results use checklist phases instead of child 
 	assert.doesNotMatch(text, /Step \d\/\d|task:|workspace:|ref:|out(?:put)?:/i);
 });
 
-test("compact chain rendering uses workflow graph labels and parallel groups", () => {
+for (const [label, expanded, runId] of [
+	["compact", false, "render-dynamic"],
+	["expanded", true, "render-dynamic-expanded"],
+]) test(`${label} chain rendering uses workflow graph labels and parallel groups`, () => {
 	const component = renderSubagentResult({
 		content: [{ type: "text", text: "done" }],
 		details: {
@@ -688,7 +691,7 @@ test("compact chain rendering uses workflow graph labels and parallel groups", (
 			totalSteps: 3,
 			results: [result("scout", "targets"), result("reviewer", "a"), result("reviewer", "b"), result("writer", "final")],
 			workflowGraph: {
-				runId: "render-dynamic",
+				runId,
 				mode: "chain",
 				phases: [],
 				nodes: [
@@ -709,7 +712,7 @@ test("compact chain rendering uses workflow graph labels and parallel groups", (
 				],
 			},
 		},
-	}, { expanded: false }, theme as any);
+	}, { expanded }, theme as any);
 
 	const text = componentText(component);
 	assert.match(text, /Step 1\/3: Scout/);
@@ -756,46 +759,6 @@ test("compact chain rendering shows failed zero-child dynamic fanout groups", ()
 	assert.match(text, /Step 2\/3: parallel group \(Review targets\) · failed/);
 	assert.match(text, /No review targets materialized/);
 	assert.match(text, /Step 3\/3: writer .* pending/);
-});
-
-test("expanded chain rendering uses workflow graph spans for dynamic fanout results", () => {
-	const component = renderSubagentResult({
-		content: [{ type: "text", text: "done" }],
-		details: {
-			mode: "chain",
-			chainAgents: ["scout", "expand:reviewer", "writer"],
-			totalSteps: 3,
-			results: [result("scout", "targets"), result("reviewer", "a"), result("reviewer", "b"), result("writer", "final")],
-			workflowGraph: {
-				runId: "render-dynamic-expanded",
-				mode: "chain",
-				phases: [],
-				nodes: [
-					{ id: "step-0", kind: "step", agent: "scout", label: "Scout", status: "completed", flatIndex: 0, stepIndex: 0 },
-					{
-						id: "step-1",
-						kind: "dynamic-parallel-group",
-						label: "Review targets",
-						status: "completed",
-						stepIndex: 1,
-						children: [
-							{ id: "step-1-item-a", kind: "agent", agent: "reviewer", label: "Review A", status: "completed", flatIndex: 1, stepIndex: 1 },
-							{ id: "step-1-item-b", kind: "agent", agent: "reviewer", label: "Review B", status: "completed", flatIndex: 2, stepIndex: 1 },
-						],
-						dynamic: { sourceOutput: "targets", sourcePath: "/items", itemName: "target", collectAs: "reviews" },
-					},
-					{ id: "step-2", kind: "step", agent: "writer", label: "Writer", status: "completed", flatIndex: 3, stepIndex: 2 },
-				],
-			},
-		},
-	}, { expanded: true }, theme as any);
-
-	const text = componentText(component);
-	assert.match(text, /Step 1\/3: Scout/);
-	assert.match(text, /Step 2\/3: parallel group \(Review targets\)/);
-	assert.match(text, /Review A/);
-	assert.match(text, /Review B/);
-	assert.match(text, /Step 3\/3: Writer/);
 });
 
 test("compact multi-result rendering shows total cost in the header", () => {
