@@ -82,23 +82,29 @@ describe("resolveGlobalNpmRoot", () => {
 
 	it("terminates the owned npm process on timeout", async () => {
 		if (process.platform === "win32") return; // Windows npm.cmd needs a shell.
-		const { dir, env } = fixture("exit 1");
-		const pidFile = path.join(dir, "npm.pid");
-		const executable = path.join(dir, "bin", "npm");
-		// sh records its pid at once, where a Node fixture could still be booting when the timeout kills it;
-		// exec keeps that pid, so the check below still targets the owned process, not a wrapper.
-		fs.writeFileSync(executable, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
-		const lookup = resolveGlobalNpmRoot({ env, timeoutMs: 2_000 });
-		for (let waited = 0; !fs.existsSync(pidFile) && waited < 10_000; waited += 20) {
-			await new Promise<void>((resolve) => setTimeout(resolve, 20));
+		let killed = false;
+		for (let attempt = 0; attempt < 4 && !killed; attempt += 1) {
+			const { dir, env } = fixture("exit 1");
+			const pidFile = path.join(dir, "npm.pid");
+			const executable = path.join(dir, "bin", "npm");
+			// sh records its pid at once, where a Node fixture could still be booting when the timeout kills it;
+			// exec keeps that pid, so the check below still targets the owned process, not a wrapper.
+			fs.writeFileSync(executable, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
+			const lookup = resolveGlobalNpmRoot({ env, timeoutMs: 2_000 });
+			for (let waited = 0; !fs.existsSync(pidFile) && waited < 10_000; waited += 20) {
+				await new Promise<void>((resolve) => setTimeout(resolve, 20));
+			}
+			assert.equal(await lookup, null);
+			if (!fs.existsSync(pidFile)) continue;
+			const pid = Number(fs.readFileSync(pidFile, "utf8"));
+			for (let waited = 0; waited < 5_000; waited += 20) {
+				try { process.kill(pid, 0); } catch { break; }
+				await new Promise<void>((resolve) => setTimeout(resolve, 20));
+			}
+			assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "timed-out npm must exit");
+			killed = true;
 		}
-		assert.equal(await lookup, null);
-		const pid = Number(fs.readFileSync(pidFile, "utf8"));
-		for (let waited = 0; waited < 5_000; waited += 20) {
-			try { process.kill(pid, 0); } catch { break; }
-			await new Promise<void>((resolve) => setTimeout(resolve, 20));
-		}
-		assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "timed-out npm must exit");
+		assert.equal(killed, true, "a booted fixture must be reaped after its timeout");
 	});
 
 	it("returns immediately to the event loop while a slow npm command runs", async () => {

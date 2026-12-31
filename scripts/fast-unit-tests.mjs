@@ -49,6 +49,7 @@ const slowFiles = new Set([
 	"watchdog-runtime.test.ts",
 	"workflow-resume-hint.test.ts",
 ]);
+const propertiesDir = path.join(unitDir, "properties");
 const files = readdirSync(unitDir, { withFileTypes: true })
 	.filter((entry) => entry.isFile() && entry.name.endsWith(".test.ts"))
 	.map((entry) => entry.name)
@@ -56,5 +57,11 @@ const files = readdirSync(unitDir, { withFileTypes: true })
 		if (slowFiles.has(name)) return false;
 		const source = readFileSync(path.join(unitDir, name), "utf8");
 		return !slowMarkers.some((marker) => source.includes(marker));
-	});
-process.stdout.write(files.map((name) => `test/unit/${name}`).join(" "));
+	})
+	.map((name) => `test/unit/${name}`)
+	.concat(
+		readdirSync(propertiesDir, { withFileTypes: true })
+			.filter((entry) => entry.isFile() && entry.name.endsWith(".test.ts"))
+			.map((entry) => `test/unit/properties/${entry.name}`),
+	);
+process.stdout.write(files.join(" "));

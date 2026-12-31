@@ -65,7 +65,7 @@
     "lint": "oxlint index.ts src scripts",
     "test": "npm run test:unit",
     "test:fast": "node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test $(node scripts/fast-unit-tests.mjs)",
-    "test:unit": "node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/*.test.ts",
+    "test:unit": "node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/*.test.ts test/unit/properties/*.test.ts",
     "test:integration": "node --experimental-strip-types --import ./test/support/register-loader.mjs --test test/integration/*.test.ts",
     "test:all": "npm run test:unit && npm run test:integration",
     "check:fast": "npm run lint && npm run typecheck && npm run test:fast"
@@ -120,6 +120,7 @@
     "@oxlint/plugins": "1.95.0",
     "@types/node": "24.13.3",
     "esbuild": "0.28.2",
+    "fast-check": "5.0.1",
     "oxlint": "1.95.0",
     "typebox": "1.3.27",
     "typescript": "5.9.3"
