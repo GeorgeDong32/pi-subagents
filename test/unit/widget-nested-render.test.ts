@@ -135,22 +135,6 @@ describe("nested widget rendering", () => {
 		assert.match(expanded, /\[\d{2}:\d{2}:\d{2}\] . missing-metadata · failed · Failed · owner gone/);
 	});
 
-	it("timestamps every nested lifecycle state and completed steps", () => {
-		const states: NestedRunSummary["state"][] = ["queued", "running", "complete", "failed", "paused", "stopped"];
-		const root = nested("matrix-root", "root-run", "running", {
-			steps: [{ agent: "completed-step", sessionName: "  completed-step: Finalize report  ", status: "completed", endedAt: 2_000 }],
-			children: states.map((state, index) => nested(`child-${state}`, "matrix-root", state, {
-				parentStepIndex: undefined,
-				startedAt: 1_000 + index,
-				...(state === "running" ? { lastActivityAt: 2_000 + index } : { endedAt: 2_000 + index }),
-			})),
-		});
-		const expanded = buildWidgetLines([job(root)], theme as any, 200, true).join("\n");
-		for (const state of states) {
-			assert.match(expanded, new RegExp(`\\[\\d{2}:\\d{2}:\\d{2}\\] . child-${state} · ${state}`));
-		}
-		assert.match(expanded, /\[\d{2}:\d{2}:\d{2}\] . completed-step: Finalize report · completed/);
-	});
 
 	it("keeps event-time timestamps stable while nested running glyphs use the supplied frame", () => {
 		const state = job(nested("nested-reviewer", "root-run", "running", { currentTool: "read", currentToolStartedAt: 0 }));

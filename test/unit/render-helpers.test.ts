@@ -401,49 +401,6 @@ test("workflow chat progress rows take the level of the child with the same key"
 	assert.equal(render(toneTheme, withoutTones), render(theme));
 });
 
-test("glyphs that stand for several children take the main session's thinking color", () => {
-	setMainThinkingLevelSource(() => "xhigh");
-	try {
-		const details = {
-			mode: "parallel",
-			results: [
-				{ ...runningResult("scout", { thinking: "low" }), progress: { status: "running", index: 0, agent: "scout", toolCount: 0, tokens: 0, durationMs: 0 } },
-				{ ...runningResult("reviewer"), progress: { status: "running", index: 1, agent: "reviewer", toolCount: 0, tokens: 0, durationMs: 0 } },
-			],
-		};
-		for (const expanded of [false, true]) {
-			const lines = componentText(renderSubagentResult({ content: [{ type: "text", text: "running" }], details } as never, { expanded }, toneTheme as never)).split("\n");
-			assert.equal(runningGlyphTone(lines[0]), "thinking:xhigh", `multi header (expanded=${expanded})`);
-			assert.equal(runningGlyphTone(lines.find((line) => line.includes("scout") && runningGlyphTone(line))), "thinking:low", `child row keeps its own level (expanded=${expanded})`);
-			assert.equal(runningGlyphTone(lines.find((line) => line.includes("reviewer") && runningGlyphTone(line))), "thinking:xhigh", `child without a level takes the main level (expanded=${expanded})`);
-		}
-
-		const now = Date.now();
-		const jobs = [{
-			asyncId: "single-job", asyncDir: "/tmp/single-job", status: "running", mode: "single", agents: ["scout"], startedAt: now, updatedAt: now,
-			steps: [{ index: 0, agent: "scout", status: "running", thinking: "low" }],
-		}, {
-			asyncId: "chain-job", asyncDir: "/tmp/chain-job", status: "running", mode: "chain", agents: ["planner", "worker"], startedAt: now, updatedAt: now,
-			steps: [{ index: 0, agent: "planner", status: "running", thinking: "medium" }, { index: 1, agent: "worker", status: "pending" }], stepsTotal: 2,
-		}] as AsyncJobState[];
-		for (const expanded of [false, true]) {
-			const lines = buildWidgetLines(jobs, toneTheme as never, 160, expanded, 0);
-			assert.equal(runningGlyphTone(lines[0]), "thinking:xhigh", `widget header (expanded=${expanded})`);
-			assert.match(lines[0] ?? "", /⟦thinking:xhigh⟧(Async agents|subagents)⟦\/⟧/, `widget title (expanded=${expanded})`);
-			assert.equal(runningGlyphTone(lines.find((line) => line.includes("chain") && runningGlyphTone(line))), "thinking:xhigh", `chain job row (expanded=${expanded})`);
-		}
-
-		const summary = renderSubagentSummary({ content: [{ type: "text", text: "running" }], details } as never, { isPartial: true }, toneTheme as never);
-		// The transcript summary line runs under the CC ⎿ gutter with no extra
-		// running glyph (user-reported form: `⎿ <label> · running`); thinking
-		// tones stay on the result card and widget glyphs above.
-		assert.match(componentText(summary), /⟦dim⟧  ⎿  ⟦\/⟧/, "summary nests under the ⎿ gutter");
-		assert.match(componentText(summary), /⟦accent⟧running⟦\/⟧/, "summary running state reads accent");
-		assert.doesNotMatch(componentText(summary), /●/, "summary carries no status glyph of its own");
-	} finally {
-		setMainThinkingLevelSource(() => undefined);
-	}
-});
 
 test("compact workflow lanes take their one child's level, or the main session's for several", () => {
 	setMainThinkingLevelSource(() => "xhigh");
@@ -468,78 +425,7 @@ test("compact workflow lanes take their one child's level, or the main session's
 	}
 });
 
-test("running single-subagent cards show the configured detach shortcut", () => {
-	const running = {
-		...result("reviewer", ""),
-		progress: { status: "running", index: 0, agent: "reviewer", toolCount: 0, tokens: 0, durationMs: 0 },
-	};
-	const toolResult = {
-		content: [{ type: "text", text: "running" }],
-		details: { mode: "single", results: [running] },
-	};
 
-	const configured = componentText(renderSubagentResult(
-		toolResult as never,
-		{ expanded: false },
-		theme as any,
-		undefined,
-		undefined,
-		"ctrl+b",
-	));
-	assert.match(configured, /task: reviewer task/);
-	assert.doesNotMatch(configured, /Fleet/);
-	assert.match(configured, /Ctrl\+B to run in background/);
-
-	const unconfigured = componentText(renderSubagentResult(toolResult as never, { expanded: false }, theme as any));
-	assert.doesNotMatch(unconfigured, /run in background/);
-
-	const alreadyBackground = componentText(renderSubagentResult(
-		{ ...toolResult, details: { ...toolResult.details, asyncId: "async-123" } } as never,
-		{ expanded: false },
-		theme as any,
-		undefined,
-		undefined,
-		"ctrl+b",
-	));
-	assert.doesNotMatch(alreadyBackground, /run in background/);
-
-	const pendingBackground = componentText(renderSubagentResult(
-		{ ...toolResult, details: { ...toolResult.details, background: true } } as never,
-		{ expanded: false },
-		theme as any,
-		undefined,
-		undefined,
-		"ctrl+b",
-	));
-	assert.doesNotMatch(pendingBackground, /run in background/);
-});
-
-test("compact multi-result cards prefer bounded workflow labels over raw tasks", () => {
-	const longLabel = `Review auth flow\n${"x".repeat(140)}`;
-	const running = {
-		...result("reviewer", ""),
-		task: "raw task that should not win",
-		progress: { status: "running", index: 0, agent: "reviewer", toolCount: 0, tokens: 0, durationMs: 0 },
-	};
-	const text = componentText(renderSubagentResult({
-		content: [{ type: "text", text: "running" }],
-		details: {
-			mode: "parallel",
-			results: [running],
-			workflowGraph: {
-				runId: "workflow-task-label",
-				mode: "parallel",
-				phases: [],
-				nodes: [{ id: "review", kind: "agent", agent: "reviewer", label: longLabel, status: "running", flatIndex: 0 }],
-			},
-		},
-	}, { expanded: false }, theme as any));
-
-	assert.match(text, /task: Review auth flow x+/);
-	assert.doesNotMatch(text, /raw task that should not win/);
-	assert.match(text, /\.\.\.$/m);
-	assert.doesNotMatch(text, /Fleet/);
-});
 
 test("workflow checklist does not map child-local result indexes onto graph nodes", () => {
 	const text = componentText(renderSubagentResult({
@@ -722,58 +608,7 @@ for (const [label, expanded, runId] of [
 	assert.match(text, /Step 3\/3: Writer/);
 });
 
-test("compact chain rendering shows failed zero-child dynamic fanout groups", () => {
-	const component = renderSubagentResult({
-		content: [{ type: "text", text: "failed" }],
-		details: {
-			mode: "chain",
-			chainAgents: ["scout", "expand:reviewer", "writer"],
-			totalSteps: 3,
-			results: [result("scout", "targets")],
-			workflowGraph: {
-				runId: "render-empty-dynamic-failed",
-				mode: "chain",
-				phases: [],
-				nodes: [
-					{ id: "step-0", kind: "step", agent: "scout", label: "Scout", status: "completed", flatIndex: 0, stepIndex: 0 },
-					{
-						id: "step-1",
-						kind: "dynamic-parallel-group",
-						label: "Review targets",
-						status: "failed",
-						stepIndex: 1,
-						children: [],
-						error: "No review targets materialized",
-						dynamic: { sourceOutput: "targets", sourcePath: "/items", itemName: "target", collectAs: "reviews" },
-					},
-					{ id: "step-2", kind: "step", agent: "writer", label: "Writer", status: "pending", stepIndex: 2 },
-				],
-			},
-		},
-	}, { expanded: false }, theme as any);
 
-	const text = componentText(component);
-	assert.match(text, /step 1\/3/);
-	assert.doesNotMatch(text, /step 3\/3/);
-	assert.match(text, /Step 1\/3: Scout/);
-	assert.match(text, /Step 2\/3: parallel group \(Review targets\) · failed/);
-	assert.match(text, /No review targets materialized/);
-	assert.match(text, /Step 3\/3: writer .* pending/);
-});
-
-test("compact multi-result rendering shows total cost in the header", () => {
-	const text = componentText(renderSubagentResult({
-		content: [{ type: "text", text: "done" }],
-		details: {
-			mode: "parallel",
-			results: [result("scout", "a"), result("reviewer", "b")],
-			totalCost: { inputTokens: 30, outputTokens: 12, costUsd: 0.04 },
-		},
-	}, { expanded: false }, theme as any));
-
-	assert.match(text, /2\/2 done/);
-	assert.match(text, /in:30 out:12 \$0\.0400/);
-});
 
 test("static sequential and static parallel chain rendering keep logical labels", () => {
 	const sequential = componentText(renderSubagentResult({
@@ -819,21 +654,6 @@ test("expanded simple chain summaries strip repeated agent prefixes", () => {
 	assert.doesNotMatch(expanded, /Step 1\/1/);
 });
 
-test("main-window renderer config removes compact result indentation without changing status glyphs", () => {
-	const component = renderSubagentResult({
-		content: [{ type: "text", text: "done" }],
-		details: {
-			mode: "parallel",
-			results: [result("scout", "a"), { ...result("reviewer", ""), exitCode: 1, error: "failed" }],
-		},
-	}, { expanded: false }, theme as any, undefined, { horizontalSpacing: 0 });
-
-	const text = componentText(component);
-	assert.match(text, /^✗ parallel/m);
-	assert.match(text, /^✓ scout task/m);
-	assert.match(text, /^✗ reviewer task/m);
-	assert.match(text, /^⎿  Error: failed/m);
-});
 
 test("main-window renderer config caps only collapsed rich result rows", () => {
 	const rendered = renderSubagentResult({

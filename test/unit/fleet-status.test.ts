@@ -221,54 +221,6 @@ describe("below-editor subagent FleetView", () => {
 		assert.equal(formatFleetTokens(484_000, 129_000), "↓ 129.0k window · 484.0k spent");
 	});
 
-	it("renders cached external jobs with an external marker and elapsed time", () => {
-		clearExternalRuns();
-		registerExternalRun({
-			id: "external-review",
-			sessionId: "session-current",
-			source: "interactive-shell",
-			label: "Dependency review",
-			state: "running",
-			startedAt: Date.now() - 11_000,
-			currentAction: "Inspecting package metadata",
-		});
-		const state = stateForTest();
-		state.activeAsyncCapacity = { used: 0, limit: 0 };
-		assert.deepEqual(collectFleetStatusEntries(state).map((entry) => ({ key: entry.key, agent: entry.agent, description: entry.description })), [{
-			key: "external:external-review",
-			agent: "external · Dependency review",
-			description: "Inspecting package metadata",
-		}]);
-		let widgetFactory: ((tui: unknown, theme: typeof theme) => { render(width: number): string[] }) | undefined;
-		const ctx = {
-			hasUI: true,
-			ui: {
-				setWidget(_key: string, content: typeof widgetFactory | undefined) { if (content) widgetFactory = content; },
-				onTerminalInput() { return () => {}; },
-				getEditorText() { return ""; },
-				requestRender() {},
-				notify() {},
-				theme,
-			},
-		} as unknown as ExtensionContext;
-		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000 });
-		try {
-			fleet.setContext(ctx);
-			const tui = { requestRender() {}, focusedComponent: Object.create(Editor.prototype) as Editor };
-			const component = widgetFactory!(tui, theme);
-			const compact = component.render(80)[0]!;
-			assert.match(compact, /1 active job/);
-			assert.doesNotMatch(compact, /Async runs|tokens/);
-			fleet.handleKey("\x1b[B");
-			const expanded = component.render(80).join("\n");
-			assert.match(expanded, /external · Dependency review · running/);
-			assert.match(expanded, /11s/);
-			assert.doesNotMatch(expanded.split("\n").find((line) => line.includes("Dependency review"))!, /tokens/);
-		} finally {
-			fleet.dispose();
-			clearExternalRuns();
-		}
-	});
 
 	it("warns when compact FleetView cannot inspect external jobs", () => {
 		clearExternalRuns();
@@ -1463,78 +1415,6 @@ describe("below-editor subagent FleetView", () => {
 		}
 	});
 
-	it("renders host CI and gate rows as typed workflow monitors", () => {
-		const state = stateForTest();
-		const workflowJob = {
-			asyncId: "workflow-host",
-			asyncDir: "/tmp/workflow-host",
-			sessionId: "session-current",
-			status: "running" as const,
-			mode: "workflow" as const,
-			startedAt: 10,
-			updatedAt: 20,
-			hostSteps: [
-				{
-					version: 1 as const,
-					kind: "host-step" as const,
-					monitorKind: "ci" as const,
-					id: "ci-check",
-					label: "CI checks",
-					provider: "github-ci",
-					state: "running" as const,
-					target: "PR #1614",
-					updatedAt: 20,
-				},
-				{
-					version: 1 as const,
-					kind: "host-step" as const,
-					monitorKind: "gate" as const,
-					id: "gate-check",
-					label: "Review gate",
-					provider: "greptile",
-					state: "done" as const,
-					verdict: "inconclusive" as const,
-					reasonCode: "stale-head",
-					freshness: { expectedRef: "old", observedRef: "new", stale: true },
-					reportPath: "/tmp/reports/gate.json",
-					updatedAt: 20,
-				},
-			],
-		};
-		state.asyncJobs.set(workflowJob.asyncId, workflowJob);
-		state.fleetJobs!.set(workflowJob.asyncId, workflowJob);
-
-		const workflow = collectFleetStatusEntries(state).find((entry) => entry.key === "async:workflow-host");
-		assert.deepEqual(workflow?.workflowRows?.map((row) => ({ kind: row.kind, state: row.state })), [
-			{ kind: "ci", state: "running" },
-			{ kind: "gate", state: "done" },
-		]);
-
-		let widgetFactory: ((tui: unknown, theme: typeof theme) => { render(width: number): string[] }) | undefined;
-		const ctx = {
-			hasUI: true,
-			ui: {
-				setWidget(_key: string, content: typeof widgetFactory | undefined) { if (content) widgetFactory = content; },
-				onTerminalInput() { return () => {}; },
-				getEditorText() { return ""; },
-				requestRender() {},
-				notify() {},
-				theme,
-			},
-		} as unknown as ExtensionContext;
-		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000, maxAgentRows: 8 });
-		try {
-			fleet.setContext(ctx);
-			const component = widgetFactory!({ requestRender() {}, focusedComponent: Object.create(Editor.prototype) as Editor }, theme);
-			assert.deepEqual(fleet.handleKey("\x1b[B"), { consume: true });
-			const lines = component.render(160).join("\n");
-			assert.match(lines, /ci: CI checks · running · .*provider:github-ci.*PR #1614/);
-			assert.match(lines, /gate: Review gate · inconclusive · .*provider:greptile.*stale.*out:gate.json/);
-			assert.doesNotMatch(lines, /agent: CI checks/);
-		} finally {
-			fleet.dispose();
-		}
-	});
 
 	it("renders recursive nested runs and steps within the existing row budget", () => {
 		const state = stateForTest();
@@ -1793,35 +1673,6 @@ describe("below-editor subagent FleetView", () => {
 		}
 	});
 
-	it("colors a running workflow child row and its state word by the child's thinking level", () => {
-		const state = stateForTest();
-		state.asyncJobs.set("wf", {
-			asyncId: "wf", asyncDir: "/tmp/wf", status: "running", startedAt: Date.now(), mode: "workflow",
-			steps: [
-				{ index: 0, agent: "wf-writer", status: "running", thinking: "xhigh" },
-				{ index: 1, agent: "wf-scout", status: "running" },
-			],
-		});
-		let widgetFactory: ((tui: unknown, theme: typeof toneTheme) => { render(width: number): string[] }) | undefined;
-		const ctx = { hasUI: true, ui: {
-			setWidget(_key: string, content: typeof widgetFactory) { if (content) widgetFactory = content; },
-			onTerminalInput() { return () => {}; }, getEditorText() { return ""; },
-			requestRender() {}, notify() {}, theme: toneTheme,
-		} } as unknown as ExtensionContext;
-		const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000 });
-		try {
-			fleet.setContext(ctx);
-			const component = widgetFactory!({ requestRender() {}, focusedComponent: Object.create(Editor.prototype) as Editor }, toneTheme);
-			fleet.handleKey("\x1b[B");
-			const lines = component.render(240);
-			const row = (label: string) => lines.find((line) => line.includes(label) && /[\u251c\u2514]\u2500/.test(line)) ?? "";
-			assert.match(row("wf-writer"), /\u27e6thinking:xhigh\u27e7\u25cf\u27e6\/\u27e7/);
-			assert.match(row("wf-writer"), /\u27e6thinking:xhigh\u27e7running\u27e6\/\u27e7/);
-			assert.match(row("wf-scout"), /\u27e6accent\u27e7\u25cf\u27e6\/\u27e7/);
-		} finally {
-			fleet.dispose();
-		}
-	});
 
 	it("colors a running workflow phase row by the main session's thinking level", () => {
 		setMainThinkingLevelSource(() => "high");

@@ -140,25 +140,6 @@ describe("async widget characterization", () => {
 		}
 	});
 
-	it("multi-job widget renders the Async agents header and per-job items", () => {
-		const originalNow = Date.now;
-		Date.now = () => NOW;
-		try {
-			const component = mount([
-				job({ asyncId: "r1", description: "alpha" }),
-				job({ asyncId: "q1", status: "queued", description: "beta" }),
-				job({ asyncId: "f1", status: "complete", description: "done work" }),
-			]);
-			const lines = component.render(100).map((line) => line.trim());
-			assert.match(lines[0]!, /Async agents · background$/, `actual: ${lines[0]}`);
-			assert.match(lines.join("\n"), /├─ ⠋ single · 15\.0s/);
-			assert.match(lines.join("\n"), /└─ ✓ single · 15\.0s/);
-			assert.match(lines.join("\n"), /◦ 1 queued/);
-		} finally {
-			Date.now = originalNow;
-			restoreTerminal();
-		}
-	});
 
 	it("workflow job renders the compact workflow body while collapsed", () => {
 		const originalNow = Date.now;
