@@ -25,7 +25,6 @@ import {
 	WIDGET_KEY,
 } from "../shared/types.ts";
 import { previewDisplayText, sanitizeDisplayText, truncateDisplayText } from "../shared/display-text.ts";
-import { formatShortcutLabel } from "../shared/shortcuts.ts";
 import { formatTokens, formatUsage, formatDuration, formatModelThinking, formatToolCall, shortenPath } from "../shared/formatters.ts";
 import { formatTokenStat, formatToolUseStat, formatTurnWords, runFactParts } from "../shared/run-facts.ts";
 import { getDisplayItems, getSingleResultOutput, PROMPT_REDACTED } from "../shared/utils.ts";
@@ -141,12 +140,6 @@ export function liveDetailHintText(): string {
 
 function workflowDetailHintText(): string {
 	return expandKeyHint("for details");
-}
-
-function foregroundSingleHintText(shortcut?: string): string {
-	if (!shortcut) return liveDetailHintText();
-	const label = formatShortcutLabel(shortcut);
-	return `${liveDetailHintText()} · ${label} to run in background`;
 }
 
 function getTermWidth(): number {
@@ -3131,26 +3124,25 @@ function widgetLineBudget(expanded: boolean): number {
 	return expanded ? Math.max(12, Math.min(24, Math.floor(rows * 0.55))) : collapsedWidgetLineBudget(rows);
 }
 
-/** `fleetCommand`: `/subagents-fleet` is registered, so the expanded cut-off line can point to the full detail there. */
-function fitWidgetLineBudget(lines: string[], theme: Theme, width: number, expanded: boolean, fleetCommand = false): string[] {
+function fitWidgetLineBudget(lines: string[], theme: Theme, width: number, expanded: boolean): string[] {
 	const budget = widgetLineBudget(expanded);
 	if (lines.length <= budget) return lines;
 	const visibleLines = Math.max(1, budget - 1);
 	const hiddenCount = lines.length - visibleLines;
 	const hint = expanded
-		? `… ${hiddenCount} live-detail lines hidden${fleetCommand ? " · see /subagents-fleet" : ""}`
+		? `… ${hiddenCount} live-detail lines hidden`
 		: `… ${hiddenCount} lines hidden · ${expandKeyHint("to expand")}`;
 	return [...lines.slice(0, visibleLines), truncLine(theme.fg("dim", hint), width)];
 }
 
-function fitAdaptiveWidgetLines(jobs: AsyncJobState[], buildLines: () => string[], theme: Theme, width: number, expanded: boolean, frame?: number, projectionFor?: WorkflowWidgetProjectionLookup, layout: AsyncWidgetLayout = "adaptive", elapsedSuffix = "", fleetCommand = false, seamCompose?: (tier: "single-line" | "full") => string[]): string[] {
+function fitAdaptiveWidgetLines(jobs: AsyncJobState[], buildLines: () => string[], theme: Theme, width: number, expanded: boolean, frame?: number, projectionFor?: WorkflowWidgetProjectionLookup, layout: AsyncWidgetLayout = "adaptive", elapsedSuffix = "", seamCompose?: (tier: "single-line" | "full") => string[]): string[] {
 	// Presentation seam (spec §5): composeFull routes through the seam when
 	// present, else the native builder — the seam-aware variant of buildLines.
 	const composeFull = (): string[] => (seamCompose ? seamCompose("full") : buildLines());
 
 	if (expanded) {
 		resetWidgetLayoutSession();
-		return fitWidgetLineBudget(composeFull(), theme, width, true, fleetCommand);
+		return fitWidgetLineBudget(composeFull(), theme, width, true);
 	}
 
 	const hasMatchingSession = widgetSessionMatches(expanded);
@@ -3857,7 +3849,7 @@ export function drawNativeAsyncFrame(frame: PresentationAsyncFrame): Presentatio
 
 export type AsyncSeamDraw = (frame: PresentationAsyncFrame) => PresentationDrawResult;
 
-function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"], initiallyCollapsed = false, layout: AsyncWidgetLayout, sessionCwd: string, fleetCommand = false, seamDraw?: AsyncSeamDraw): (tui: { requestRender(): void }, theme: Theme) => Component {
+function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"], initiallyCollapsed = false, layout: AsyncWidgetLayout, sessionCwd: string, seamDraw?: AsyncSeamDraw): (tui: { requestRender(): void }, theme: Theme) => Component {
 	return (tui, theme) => {
 		const container = new Container();
 		let cachedRenderWidth: number | undefined;
@@ -3952,7 +3944,7 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 			// workflow there, so folding the whole card must not count them twice (#3416).
 			cachedLines = (collapsed
 				? (seamCompose ? seamCompose("single-line") : buildSingleLineWidgetLines(roots, theme, width, frame, elapsedSuffix, projectionFor))
-				: fitAdaptiveWidgetLines(roots, buildLines, theme, width, expanded, frame, projectionFor, layout, elapsedSuffix, fleetCommand, seamCompose)
+				: fitAdaptiveWidgetLines(roots, buildLines, theme, width, expanded, frame, projectionFor, layout, elapsedSuffix, seamCompose)
 			).map((line) => paddedWidgetLine(line, renderWidth));
 			return cachedLines;
 		};
@@ -4135,9 +4127,9 @@ export function buildWidgetLines(jobs: AsyncJobState[], theme: Theme, width = ge
 
 /**
  * Render the async jobs widget.
- * `fleetCommand`: `/subagents-fleet` is registered (slash commands are enabled); `seamDraw`: presentation seam dispatcher.
+ * `seamDraw`: presentation seam dispatcher.
  */
-export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initiallyCollapsed = false, layout: AsyncWidgetLayout = "adaptive", fleetCommand = false, seamDraw?: AsyncSeamDraw): void {
+export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initiallyCollapsed = false, layout: AsyncWidgetLayout = "adaptive", seamDraw?: AsyncSeamDraw): void {
 	// Advance round tracking on every widget update, including the empty-jobs
 	// cleanup path below, which never reaches container.render.
 	trackSubagentsRound(ctx.ui, jobs, Date.now());
@@ -4157,7 +4149,7 @@ export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], initi
 	// component instead so progress cannot move it past other extensions' widgets.
 	const update = asyncWidgetUpdates.get(ctx.ui);
 	if (update) update(jobs, ctx.cwd);
-	else ctx.ui.setWidget(WIDGET_KEY, buildWidgetComponent(jobs, ctx.ui, initiallyCollapsed, layout, ctx.cwd, fleetCommand, seamDraw));
+	else ctx.ui.setWidget(WIDGET_KEY, buildWidgetComponent(jobs, ctx.ui, initiallyCollapsed, layout, ctx.cwd, seamDraw));
 }
 
 function renderSingleCompact(
@@ -4166,7 +4158,6 @@ function renderSingleCompact(
 	theme: Theme,
 	layout: MainWindowRenderLayout,
 	frame?: number,
-	foregroundDetachShortcut?: string,
 ): Component {
 	const output = r.truncation?.text || getSingleResultOutput(r);
 	const progress = r.progress || r.progressSummary;
@@ -4197,7 +4188,6 @@ function renderSingleCompact(
 		for (const nestedLine of formatNestedWidgetLines(r.children, theme, width, false, progressSnapshotNow)) {
 			c.addChild(new Text(truncLine(`${detailIndent}${nestedLine}`, width), 0, 0));
 		}
-		c.addChild(new Text(truncLine(theme.fg("accent", `${detailIndent}${foregroundSingleHintText(foregroundDetachShortcut)}`), width), 0, 0));
 		if (r.artifactPaths) c.addChild(new Text(truncLine(theme.fg("dim", `${detailIndent}output: ${shortenPath(r.artifactPaths.outputPath)}`), width), 0, 0));
 		return c;
 	}
@@ -4557,7 +4547,6 @@ export function renderSubagentResult(
 	theme: Theme,
 	frame?: number,
 	rendererConfig?: MainWindowRendererConfig,
-	foregroundDetachShortcut?: string,
 ): Component {
 	const layout = resolveMainWindowRenderLayout(rendererConfig);
 	const compact = (component: Component): Component => capCompactMainWindowResult(component, layout, theme, !options.expanded);
@@ -4594,9 +4583,8 @@ export function renderSubagentResult(
 
 	if (d.mode === "single" && d.results.length === 1) {
 		const r = d.results[0];
-		const detachableShortcut = d.asyncId || d.background ? undefined : foregroundDetachShortcut;
 		if (!r) return compact(renderMultiCompact(d, theme, layout, frame));
-		if (!expanded) return compact(renderSingleCompact(d, r, theme, layout, frame, detachableShortcut));
+		if (!expanded) return compact(renderSingleCompact(d, r, theme, layout, frame));
 		const isRunning = isResultRunning(r);
 		const contextBadge = contextModeBadge(theme, r.context ?? d.context);
 		const output = r.truncation?.text || getSingleResultOutput(r);
@@ -4649,7 +4637,7 @@ export function renderSubagentResult(
 			if (liveStatusLine) {
 				c.addChild(new Text(fit(theme.fg("accent", liveStatusLine)), 0, 0));
 			}
-			c.addChild(new Text(fit(theme.fg("accent", foregroundSingleHintText(detachableShortcut))), 0, 0));
+			c.addChild(new Text(fit(theme.fg("accent", liveDetailHintText())), 0, 0));
 			if (r.artifactPaths) {
 				c.addChild(new Text(fit(theme.fg("dim", `Artifacts: ${shortenPath(r.artifactPaths.outputPath)}`)), 0, 0));
 			}

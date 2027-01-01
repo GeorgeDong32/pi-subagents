@@ -11,12 +11,12 @@ import {
 	type SubagentDelegationResponse,
 	type SubagentDelegationUpdate,
 } from "../../src/api/delegation.ts";
-import { toSubagentDelegationExecutionParams } from "../../src/slash/delegation-adapters.ts";
-import { parseSubagentDelegationRequest } from "../../src/slash/delegation-request.ts";
+import { toSubagentDelegationExecutionParams } from "../../src/extension/delegation-adapters.ts";
+import { parseSubagentDelegationRequest } from "../../src/extension/delegation-request.ts";
 import {
 	registerPromptTemplateDelegationBridge,
 	type PromptTemplateBridgeEvents,
-} from "../../src/slash/prompt-template-bridge.ts";
+} from "../../src/extension/delegation-bridge.ts";
 
 class FakeEvents implements PromptTemplateBridgeEvents {
 	private handlers = new Map<string, Array<(data: unknown) => void>>();

@@ -2812,8 +2812,6 @@ export interface ExtensionConfig {
 	defaultSubagentContext?: "fresh" | "fork";
 	/** Configure how every resolved fork session is prepared before child spawn. */
 	forkContext?: ForkContextConfig;
-	/** Optional shortcut that detaches the active foreground single-subagent run. */
-	foregroundDetachShortcut?: string;
 	/** Show the Claude Code-style navigable fleet. Defaults to true. */
 	fleetView?: boolean;
 	/** Place the persistent FleetView above or below the editor. Defaults to belowEditor. */
@@ -2838,8 +2836,6 @@ export interface ExtensionConfig {
 	runnerLaunchers?: Record<string, string[]>;
 	/** Keep a resumed session on the pi-subagents tool definitions and prompt text it already declared. Defaults to true. */
 	pinToolDeclarations?: boolean;
-	/** Register the pi-subagents slash commands and the foreground-detach shortcut. Defaults to true. */
-	enableSlashCommands?: boolean;
 	/** Opt-in feature groups removed from the subagent tool schema and rejected at every execution boundary. */
 	disabledFeatures?: SubagentFeature[];
 	/** Inline chat rendering for the subagent tool. Defaults to rich. */
@@ -3011,16 +3007,10 @@ export const DIRS = {
 	artifacts: TEMP_ARTIFACTS_DIR,
 };
 export const WIDGET_KEY = "subagent-async";
-export const SLASH_RESULT_TYPE = "subagent-slash-result";
 export const SLASH_TEXT_RESULT_TYPE = "subagent-slash-text-result";
 // Only reports carrying this marker leave model context. Reports stored before the marker existed
 // stay in context, so an update does not change an existing session's history or its prompt cache.
 export const SLASH_TEXT_VIEW_ONLY_DETAILS = { viewOnly: true } as const;
-export const SLASH_SUBAGENT_REQUEST_EVENT = "subagent:slash:request";
-export const SLASH_SUBAGENT_STARTED_EVENT = "subagent:slash:started";
-export const SLASH_SUBAGENT_RESPONSE_EVENT = "subagent:slash:response";
-export const SLASH_SUBAGENT_UPDATE_EVENT = "subagent:slash:update";
-export const SLASH_SUBAGENT_CANCEL_EVENT = "subagent:slash:cancel";
 export const POLL_INTERVAL_MS = 250;
 export const WIDGET_ANIMATION_INTERVAL_MS = 1000;
 export const MAX_WIDGET_JOBS = 4;

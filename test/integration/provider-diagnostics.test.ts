@@ -11,8 +11,8 @@ import {
 	type SubagentDelegationUpdate,
 } from "../../src/api/delegation.ts";
 import { runSync } from "../../src/runs/foreground/execution.ts";
-import { toSubagentDelegationResponse, toSubagentDelegationUpdate } from "../../src/slash/delegation-adapters.ts";
-import { registerPromptTemplateDelegationBridge } from "../../src/slash/prompt-template-bridge.ts";
+import { toSubagentDelegationResponse, toSubagentDelegationUpdate } from "../../src/extension/delegation-adapters.ts";
+import { registerPromptTemplateDelegationBridge } from "../../src/extension/delegation-bridge.ts";
 import type { MockPiResponse } from "../support/mock-pi.ts";
 import { makeAgent } from "../support/helpers.ts";
 import { available, installAsyncExecutionHooks, mockPi, tempDir } from "../support/async-execution-fixture.ts";

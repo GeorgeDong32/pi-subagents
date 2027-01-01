@@ -8,7 +8,6 @@ import { createSubagentParamsSchema } from "../../src/extension/schemas.ts";
 import { SUBAGENT_RPC_PROTOCOL_VERSION, SUBAGENT_RPC_REQUEST_EVENT, registerSubagentRpcBridge, subagentRpcReplyEvent } from "../../src/extension/rpc.ts";
 import { createSubagentExecutor, type SubagentParamsLike } from "../../src/runs/foreground/subagent-executor.ts";
 import { createChildSafeState } from "../../src/extension/fanout-child.ts";
-import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
 import type { ExtensionConfig } from "../../src/shared/types.ts";
 import { createEventBus, makeMinimalCtx } from "../support/helpers.ts";
 
@@ -100,27 +99,6 @@ describe("workflow-scripts admission", () => {
 		// Normalization would otherwise report "args requires workflow." and hide the setting.
 		assert.deepEqual(await spawn("args", { agent: "scout", task: "x", args: {} }), { code: "invalid_params", message: `RPC spawn option 'args' is disabled by config ${SETTING}.` });
 		assert.equal((await spawn("chain", { chain: [{ agent: "scout", task: "x" }] }))?.message, LEGACY_ERROR);
-	});
-
-	it("launches /run as a direct child", async () => {
-		const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-		const requested: unknown[] = [];
-		const events = createEventBus();
-		events.on("subagent:slash:request", (data) => {
-			const { requestId, params } = data as { requestId: string; params: unknown };
-			requested.push(params);
-			events.emit("subagent:slash:started", { requestId });
-			events.emit("subagent:slash:response", { requestId, result: { content: [{ type: "text", text: "done" }], details: { mode: "single", results: [] } }, isError: false });
-		});
-		const pi = { events, on() { return () => {}; }, registerTool() {}, registerCommand: (name: string, spec: { handler(args: string, ctx: unknown): Promise<void> }) => commands.set(name, spec), registerShortcut() {}, sendMessage() {} };
-		const disposer = registerSlashCommands(pi as never, { ...createChildSafeState(), baseCwd: process.cwd() }, { workflowScriptsDisabled: true });
-		try {
-			await commands.get("run")!.handler("scout Inspect this --bg", { ...makeMinimalCtx(process.cwd()), ui: { notify() {}, setStatus() {}, setToolsExpanded() {} } });
-			await new Promise<void>((resolve) => setImmediate(resolve));
-		} finally {
-			disposer.dispose();
-		}
-		assert.deepEqual(requested, [{ agent: "scout", task: "Inspect this", agentScope: "both", async: true }]);
 	});
 });
 

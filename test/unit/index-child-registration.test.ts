@@ -440,106 +440,7 @@ describe("subagent extension child mode", () => {
 		execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" });
 	});
 
-	it("uses configured main-window renderer density for slash results", () => {
-		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-slash-renderer-density-config-"));
-		try {
-			const configDir = path.join(agentDir, "extensions", "subagent");
-			fs.mkdirSync(configDir, { recursive: true });
-			fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ mainWindowRenderer: { horizontalSpacing: 0, compactResultMaxLines: 3 } }), "utf-8");
-
-			const script = String.raw`
-				import registerSubagentExtension from "./index.ts";
-				const events = { on() { return () => {}; }, emit() {} };
-				let slashRenderer;
-				const fakePi = new Proxy({
-					events,
-					registerTool() {}, registerCommand() {}, registerShortcut() {}, sendMessage() {}, getSessionName() {},
-					registerMessageRenderer(type, renderer) { if (type === "subagent-slash-result") slashRenderer = renderer; },
-				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
-				registerSubagentExtension(fakePi);
-				if (!slashRenderer) throw new Error("slash renderer not registered");
-				const result = slashRenderer({ details: {
-					requestId: "slash-density",
-					result: { content: [{ type: "text", text: "done" }], details: { mode: "parallel", results: [
-						{ agent: "scout", task: "a", exitCode: 0, messages: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 } },
-						{ agent: "reviewer", task: "b", exitCode: 0, messages: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 } },
-						{ agent: "writer", task: "c", exitCode: 0, messages: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 } },
-					] } },
-				} }, { expanded: false }, { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } });
-				const lines = result.render(120);
-				if (lines.length !== 6) throw new Error("expected outer spacer, box rows, and three capped result rows: " + JSON.stringify(lines));
-				if (!lines[4].includes("rows hidden")) throw new Error("compact cap was not applied: " + JSON.stringify(lines));
-			`;
-			const env = parentToolEnv();
-			env.PI_CODING_AGENT_DIR = agentDir;
-			execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env, stdio: "pipe" });
-		} finally {
-			fs.rmSync(agentDir, { recursive: true, force: true });
-		}
-	});
-
-	it("rerenders slash results with the active theme after an appearance change", () => {
-		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-slash-renderer-theme-"));
-		try {
-			const script = String.raw`
-				import registerSubagentExtension from "./index.ts";
-				const handlers = new Map();
-				const events = { on() { return () => {}; }, emit() {} };
-				let slashRenderer;
-				const fakePi = new Proxy({
-					events,
-					on(channel, handler) { handlers.set(channel, [...(handlers.get(channel) ?? []), handler]); },
-					registerTool() {}, registerCommand() {}, registerShortcut() {}, sendMessage() {}, getSessionName() {},
-					registerMessageRenderer(type, renderer) { if (type === "subagent-slash-result") slashRenderer = renderer; },
-				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
-				const lightTheme = {
-					fg(name, text) { return "light-fg(" + name + ":" + text + ")"; },
-					bg(name, text) { return "light-bg(" + name + ":" + text + ")"; },
-					bold(text) { return "light-bold(" + text + ")"; },
-				};
-				const darkTheme = {
-					fg(name, text) { return "dark-fg(" + name + ":" + text + ")"; },
-					bg(name, text) { return "dark-bg(" + name + ":" + text + ")"; },
-					bold(text) { return "dark-bold(" + text + ")"; },
-				};
-				let currentTheme = lightTheme;
-				const ui = {
-					get theme() { return currentTheme; },
-					setWidget() {}, requestRender() {},
-					onTerminalInput() { return () => {}; },
-					setStatus() {}, notify() {},
-				};
-				const ctx = {
-					cwd: process.cwd(), isIdle() { return false; }, hasUI: true, ui,
-					sessionManager: { getSessionId() { return "slash-theme-session"; }, getSessionFile() { return null; }, getEntries() { return []; }, buildContextEntries() { return []; } },
-					modelRegistry: { getAvailable() { return []; } },
-				};
-				registerSubagentExtension(fakePi);
-				for (const handler of handlers.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
-				if (!slashRenderer) throw new Error("slash renderer not registered");
-				const component = slashRenderer({ details: {
-					requestId: "slash-theme",
-					result: { content: [{ type: "text", text: "done" }], details: { mode: "single", results: [
-						{ agent: "worker", task: "theme", exitCode: 0, messages: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 } },
-					] } },
-				} }, { expanded: false }, lightTheme);
-				const lightLines = component.render(120).join("\\n");
-				if (!lightLines.includes("light-bg(toolSuccessBg:")) throw new Error("initial theme was not rendered: " + lightLines);
-
-				currentTheme = darkTheme;
-				const darkLines = component.render(120).join("\\n");
-				if (!darkLines.includes("dark-bg(toolSuccessBg:")) throw new Error("active theme was not rendered after appearance change: " + darkLines);
-				if (darkLines.includes("light-bg(toolSuccessBg:")) throw new Error("slash result retained stale theme: " + darkLines);
-				for (const handler of handlers.get("session_shutdown") ?? []) await handler();
-			`;
-			const env = parentToolEnv(agentDir);
-			execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env, stdio: "pipe" });
-		} finally {
-			fs.rmSync(agentDir, { recursive: true, force: true });
-		}
-	});
-
-	it("registers no slash commands or shortcut when enableSlashCommands is false, and keeps the subagent tool", () => {
+	it("registers only the watchdog command, no shortcuts, and keeps the subagent tool", () => {
 		const script = String.raw`
 			import registerSubagentExtension from "./index.ts";
 			const registered = { tools: [], commands: [], shortcuts: [] };
@@ -553,29 +454,19 @@ describe("subagent extension child mode", () => {
 			registerSubagentExtension(fakePi);
 			process.stdout.write(JSON.stringify(registered));
 		`;
-		const register = (config: object) => {
-			const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-slash-commands-config-"));
-			try {
-				const configDir = path.join(agentDir, "extensions", "subagent");
-				fs.mkdirSync(configDir, { recursive: true });
-				fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ foregroundDetachShortcut: "ctrl+alt+d", ...config }), "utf-8");
-				const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(agentDir), encoding: "utf-8" });
-				return JSON.parse(output) as { tools: string[]; commands: string[]; shortcuts: string[] };
-			} finally {
-				fs.rmSync(agentDir, { recursive: true, force: true });
-			}
-		};
-		const defaults = register({});
-		// surface-tuning whitelist: prompt-workflow stays suppressed (status queries go
-		// through the subagent tool; "run" is the only launch entry point kept).
-		assert.ok(defaults.commands.includes("run") && defaults.commands.includes("subagents-watchdog"));
-		assert.deepEqual(defaults.commands, ["subagents-watchdog", "run", "subagent-cost", "subagents-detach", "subagents-stop", "subagents-steer"]);
-		assert.deepEqual(defaults.shortcuts, ["ctrl+alt+d"]);
-		const disabled = register({ enableSlashCommands: false });
-		assert.deepEqual(disabled.commands, []);
-		assert.deepEqual(disabled.shortcuts, []);
-		assert.deepEqual(disabled.tools, defaults.tools);
-		assert.ok(disabled.tools.includes("subagent"));
+		const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-slash-commands-config-"));
+		try {
+			const configDir = path.join(agentDir, "extensions", "subagent");
+			fs.mkdirSync(configDir, { recursive: true });
+			fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({}), "utf-8");
+			const output = execFileSync(process.execPath, ["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script], { cwd: projectRoot, env: parentToolEnv(agentDir), encoding: "utf-8" });
+			const registered = JSON.parse(output) as { tools: string[]; commands: string[]; shortcuts: string[] };
+			assert.deepEqual(registered.commands, ["subagents-watchdog"]);
+			assert.deepEqual(registered.shortcuts, []);
+			assert.ok(registered.tools.includes("subagent"));
+		} finally {
+			fs.rmSync(agentDir, { recursive: true, force: true });
+		}
 	});
 
 	it("yields the wait action for an owned nested supervisor request", () => {
@@ -1017,55 +908,6 @@ describe("subagent extension child mode", () => {
 			if ((reverseFirst.eventDeliveries.get("subagent:async-complete") ?? 0) === 0) throw new Error("reverse shutdown removed the surviving runtime subscription");
 			for (const handler of reverseFirst.handlers.get("session_shutdown")) await handler();
 			if (process.env.PI_SUBAGENT_PARENT_SESSION !== undefined) throw new Error("reverse final shutdown restored a root identity");
-		`;
-
-		execFileSync(
-			process.execPath,
-			["--experimental-strip-types", "--import", "./test/support/register-loader.mjs", "--input-type=module", "--eval", script],
-			{ cwd: projectRoot, env: parentToolEnv(), stdio: "pipe" },
-		);
-	});
-
-	it("keeps slash snapshots until the last independent runtime shuts down", () => {
-		const script = String.raw`
-			import registerSubagentExtension from "./index.ts";
-			import { buildSlashInitialResult, getSlashRenderableSnapshot } from "./src/slash/slash-live-state.ts";
-			function createRuntime(sessionId) {
-				const handlers = new Map();
-				const events = { on() { return () => {}; }, emit() {} };
-				const pi = new Proxy({
-					events,
-					on(channel, handler) { handlers.set(channel, [...(handlers.get(channel) ?? []), handler]); },
-					registerTool() {}, registerCommand() {}, registerShortcut() {}, registerMessageRenderer() {},
-					sendMessage() {}, getSessionName() { return undefined; },
-				}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
-				const ctx = {
-					cwd: process.cwd(), isIdle() { return false; }, hasUI: false,
-					ui: { setWidget() {}, requestRender() {}, theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } } },
-					sessionManager: { getSessionId() { return sessionId; }, getSessionFile() { return null; }, getEntries() { return []; }, buildContextEntries() { return []; } },
-					modelRegistry: { getAvailable() { return []; } },
-				};
-				return { pi, handlers, ctx };
-			}
-
-			const first = createRuntime("slash-first");
-			const second = createRuntime("slash-second");
-			registerSubagentExtension(first.pi);
-			for (const handler of first.handlers.get("session_start")) await handler({ reason: "startup" }, first.ctx);
-			registerSubagentExtension(second.pi);
-			for (const handler of second.handlers.get("session_start")) await handler({ reason: "startup" }, second.ctx);
-			const details = buildSlashInitialResult("slash-isolation", { agent: "worker", task: "Keep this snapshot" });
-			const liveVersion = getSlashRenderableSnapshot(details).version;
-			if (liveVersion <= 0) throw new Error("slash snapshot was not populated");
-
-			for (const handler of first.handlers.get("session_shutdown")) await handler({ reason: "shutdown" });
-			if (getSlashRenderableSnapshot(details).version !== liveVersion) {
-				throw new Error("one runtime shutdown cleared another active runtime's slash snapshot");
-			}
-			for (const handler of second.handlers.get("session_shutdown")) await handler({ reason: "shutdown" });
-			if (getSlashRenderableSnapshot(details).version !== 0) {
-				throw new Error("last runtime shutdown did not clear slash snapshots");
-			}
 		`;
 
 		execFileSync(
@@ -1561,11 +1403,7 @@ describe("subagent extension child mode", () => {
 				sendMessage(message) { transcript.push({ role: "custom", timestamp: 1, ...message }); },
 			}, { get(target, prop) { return prop in target ? target[prop] : () => undefined; } });
 			registerSubagentExtension(fakePi);
-			const ctx = {
-				cwd: process.cwd(), hasUI: false,
-				sessionManager: { getBranch() { return []; } },
-			};
-			await commands.get("subagent-cost").handler("", ctx);
+			fakePi.sendMessage({ customType: "subagent-slash-text-result", content: "Cost report", display: true, details: { viewOnly: true } });
 			assert.equal(transcript.length, 1);
 			const report = transcript[0];
 			assert.equal(report.customType, "subagent-slash-text-result");
@@ -1573,7 +1411,6 @@ describe("subagent extension child mode", () => {
 			const theme = { fg(_token, text) { return text; }, bg(_token, text) { return text; }, bold(text) { return text; } };
 			assert.match(renderers.get(report.customType)(report, { expanded: true }, theme).render(120).join("\n"), /cost/i);
 			const user = { role: "user", content: "Continue", timestamp: 2 };
-			const workResult = { role: "custom", customType: "subagent-slash-result", content: "Worker finished", timestamp: 3 };
 			const unrelated = { role: "custom", customType: "other-extension", content: "Keep this", timestamp: 4 };
 			const assistant = { role: "assistant", content: [{ type: "text", text: "subagent-slash-text-result" }], timestamp: 5 };
 			const historical = { role: "custom", customType: "subagent-slash-text-result", content: "Report stored before the update", display: true, timestamp: 0 };
@@ -1583,7 +1420,7 @@ describe("subagent extension child mode", () => {
 			// A mid-conversation system message must stay where it is, or the cached prefix ends at the tools.
 			const leading = { role: "system", content: "Base prompt", timestamp: 0 };
 			const sectionUpdate = { role: "system", content: "", sections: { time: "Now: 10:00" }, timestamp: 5 };
-			const messages = [leading, historical, report, user, workResult, unrelated, assistant, sectionUpdate, { ...report, content: "Second report" }, notify, partsNotice];
+			const messages = [leading, historical, report, user, unrelated, assistant, sectionUpdate, { ...report, content: "Second report" }, notify, partsNotice];
 			const runner = new ExtensionRunner([{ path: "pi-subagents", handlers }], {}, process.cwd(), undefined, undefined);
 			const modelContext = (input) => runner.emitContext(input);
 			const open = (type) => '<pi_subagents_notice type="' + type + '" origin="automated message from the pi-subagents extension, not typed by the user">';
@@ -1592,7 +1429,6 @@ describe("subagent extension child mode", () => {
 				leading,
 				{ ...historical, content: open("subagent-slash-text-result") + "\nReport stored before the update\n" + close },
 				user,
-				{ ...workResult, content: open("subagent-slash-result") + "\nWorker finished\n" + close },
 				unrelated,
 				assistant,
 				sectionUpdate,

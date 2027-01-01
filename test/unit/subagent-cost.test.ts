@@ -3,9 +3,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-import { collectSubagentCost, formatSubagentCostReport } from "../../src/slash/subagent-cost.ts";
+import { collectSubagentCost } from "../../src/shared/subagent-cost.ts";
 import { getArtifactPaths, getArtifactsDir } from "../../src/shared/artifacts.ts";
-import { DIRS, SLASH_RESULT_TYPE } from "../../src/shared/types.ts";
+import { DIRS } from "../../src/shared/types.ts";
 
 function collectWithErrors(branch: unknown[]) {
 	const ctx = { cwd: process.cwd(), sessionManager: { getBranch: () => branch, getSessionFile: () => undefined } };
@@ -61,7 +61,6 @@ describe("collectSubagentCost workflow receipts", () => {
 			]);
 			assert.deepEqual(errors, []);
 			assert.equal(report.unresolvedAsyncChildren, 1);
-			assert.match(formatSubagentCostReport(report), /Async child usage unavailable: 1\./);
 		} finally {
 			fs.rmSync(asyncDir, { recursive: true, force: true });
 		}
@@ -100,8 +99,6 @@ describe("collectSubagentCost", () => {
 		];
 		const branch = [
 			...rounds.map(toolResult),
-			// The same round-2 result again, as a slash-result message replays it.
-			{ type: "custom_message", customType: SLASH_RESULT_TYPE, details: { requestId: "slash-1", result: { content: [], details: rounds[1] } } },
 			toolResult(rounds[2]),
 		];
 		const ctx = { cwd: process.cwd(), sessionManager: { getBranch: () => branch, getSessionFile: () => undefined } };

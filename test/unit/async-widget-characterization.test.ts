@@ -55,8 +55,7 @@ function mount(jobs: AsyncJobState[], options: { collapsed?: boolean; expanded?:
 			getToolsExpanded: () => options.expanded === true,
 		},
 	} as unknown as ExtensionContext;
-	// Upstream's fifth argument is `fleetCommand`; the fork's seam dispatcher rides sixth.
-	renderWidget(ctx, jobs, options.collapsed === true, "adaptive", false, options.seamDraw);
+	renderWidget(ctx, jobs, options.collapsed === true, "adaptive", options.seamDraw);
 	const factory = widgetFactory as (tui: unknown, theme: unknown) => WidgetHarness;
 	const component = factory({ requestRender() {} }, theme as never);
 	return {

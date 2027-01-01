@@ -1,15 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getArtifactPaths, getArtifactsDir } from "../shared/artifacts.ts";
-import { formatTokens } from "../shared/formatters.ts";
-import { isSubagentToolName } from "../shared/subagent-tool-names.ts";
-import { DIRS, SLASH_RESULT_TYPE, type Details, type SubagentState, type Usage } from "../shared/types.ts";
-import { readStatus } from "../shared/utils.ts";
+import { getArtifactPaths, getArtifactsDir } from "./artifacts.ts";
+import { isSubagentToolName } from "./subagent-tool-names.ts";
+import { DIRS, type Details, type SubagentState, type Usage } from "./types.ts";
+import { readStatus } from "./utils.ts";
 import { readWorkflowReceipt } from "../workflows/workflow-receipt.ts";
-import { resolveSlashMessageDetails } from "./slash-live-state.ts";
 
-/** Structured parent-plus-child accounting for one session; the source of `/subagent-cost` and the RPC `cost` method. */
+/** Structured parent-plus-child accounting for one session; the source of the RPC `cost` method. */
 export interface SubagentCostReport {
 	version: 1;
 	parent: Usage;
@@ -111,11 +109,7 @@ function isSubagentDetails(value: unknown): value is Details {
 
 function detailsFromSessionEntry(entry: unknown): Details | undefined {
 	if (!entry || typeof entry !== "object") return undefined;
-	const record = entry as { type?: unknown; customType?: unknown; details?: unknown; message?: unknown };
-	if (record.type === "custom_message" && record.customType === SLASH_RESULT_TYPE) {
-		const details = resolveSlashMessageDetails(record.details)?.result.details;
-		return isSubagentDetails(details) ? details : undefined;
-	}
+	const record = entry as { type?: unknown; message?: unknown };
 	if (record.type !== "message" || !record.message || typeof record.message !== "object") return undefined;
 	const message = record.message as { role?: unknown; toolName?: unknown; details?: unknown };
 	if (message.role !== "toolResult" || (!isSubagentToolName(message.toolName) && message.toolName !== "bg_wait")) return undefined;
@@ -291,33 +285,4 @@ export function collectSubagentCost(
 	addUsage(total, parent);
 	addUsage(total, childTotal);
 	return { version: SUBAGENT_COST_REPORT_VERSION, parent, children, childTotal, total, unresolvedAsyncChildren };
-}
-
-function formatCostUsage(label: string, usage: Usage): string {
-	const extras = [
-		usage.cacheRead ? `cache read ${formatTokens(usage.cacheRead)}` : "",
-		usage.cacheWrite ? `cache write ${formatTokens(usage.cacheWrite)}` : "",
-		usage.turns ? `${usage.turns} turn${usage.turns === 1 ? "" : "s"}` : "",
-	].filter(Boolean);
-	return `${label}: ↑${formatTokens(usage.input)} ↓${formatTokens(usage.output)} $${usage.cost.toFixed(4)}${extras.length ? ` (${extras.join(", ")})` : ""}`;
-}
-
-/** The `/subagent-cost` text rendering of a collected report. */
-export function formatSubagentCostReport(report: SubagentCostReport): string {
-	const lines = [
-		"Subagent cost",
-		"",
-		formatCostUsage("Parent", report.parent),
-	];
-	if (report.children.length === 0) {
-		lines.push("No subagent child usage found in this session.");
-	} else {
-		for (const child of report.children) {
-			lines.push(formatCostUsage(child.label, child.usage));
-			if (child.sessionFile) lines.push(`  Session: ${child.sessionFile}`);
-		}
-	}
-	if (report.unresolvedAsyncChildren > 0) lines.push(`Async child usage unavailable: ${report.unresolvedAsyncChildren}.`);
-	lines.push("────────────────────────────", formatCostUsage("Children", report.childTotal), formatCostUsage("Total", report.total));
-	return lines.join("\n");
 }

@@ -252,3 +252,12 @@ export function writeFileCreatingDir(filePath: string, data: string, encoding: B
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	fs.writeFileSync(filePath, data, encoding);
 }
+
+/** The per-attempt usage a foreground run reports once every counter is known, finite, and non-negative. */
+export function progressUsage(update: unknown): { input: number; output: number; cacheRead: number; cacheWrite: number; turns: number } | undefined {
+	const progress = (update as { details?: { progress?: Array<{ inputTokens?: number; outputTokens?: number; cacheRead?: number; cacheWrite?: number; turnCount?: number }> } }).details?.progress?.[0];
+	const counters = progress ? [progress.inputTokens, progress.outputTokens, progress.cacheRead, progress.cacheWrite, progress.turnCount] : [];
+	if (!counters.every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0)) return undefined;
+	const [input, output, cacheRead, cacheWrite, turns] = counters as number[];
+	return { input, output, cacheRead, cacheWrite, turns };
+}

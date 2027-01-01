@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { AgentSession, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
+import { Text, type Component } from "@earendil-works/pi-tui";
 import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, resolveAgentName, type AgentConfig, type AgentScope } from "../agents/agents.ts";
 import { resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
@@ -35,11 +35,7 @@ import { ASYNC_RETENTION_DELAY_MS, cleanupAsyncRetention } from "../runs/backgro
 import { createResultWatcher } from "../runs/background/result-watcher.ts";
 import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
 import { createScheduledRunManager } from "../runs/background/scheduled-runs.ts";
-import { registerSlashCommands } from "../slash/slash-commands.ts";
-import { ADMIN_MESSAGE_TYPE } from "../slash/subagents-admin.ts";
-import { registerPromptTemplateDelegationBridge } from "../slash/prompt-template-bridge.ts";
 import { registerMainWatchdog } from "../watchdog/register-main.ts";
-import { registerSlashSubagentBridge } from "../slash/slash-bridge.ts";
 import { createNativeSupervisorChannel, topLevelSupervisorTool } from "../intercom/native-supervisor-channel.ts";
 import { renderSubagentEntry, renderSubagentMessage, SUBAGENT_ENTRY_TYPES, SUBAGENT_MESSAGE_TYPES } from "../tui/subagent-messages.ts";
 import { registerHerdrStatusBridge, type HerdrStatusRun } from "../integrations/herdr-status.ts";
@@ -47,8 +43,8 @@ import { registerProgramStatusReporter } from "../integrations/program-status.ts
 import { hasLiveSubagentWork, registerPiWebSessionLiveness } from "../integrations/pi-web-session-liveness.ts";
 import { createRetainedNestedRouteTracker } from "../runs/background/retained-nested-route-tracker.ts";
 import { listHerdrProjectPaneRoots, restoreHerdrProjectPaneSnapshots } from "../inspectors/herdr/project-panes.ts";
+import { registerPromptTemplateDelegationBridge } from "./delegation-bridge.ts";
 import { registerSubagentRpcBridge } from "./rpc.ts";
-import { clearSlashSnapshots, getSlashRenderableSnapshot, resolveSlashMessageDetails, restoreSlashFinalSnapshots, type SlashMessageDetails } from "../slash/slash-live-state.ts";
 import { createWaitExecute } from "../runs/background/wait-tool.ts";
 import { registerPinnedTool, setDeclarationPinning } from "./declaration-pinning.ts";
 import { buildActiveRunsSection } from "./active-runs-prompt.ts";
@@ -74,12 +70,10 @@ import { resolveMissionStoreLocation } from "../missions/store.ts";
 import { listRetainedChildren } from "../runs/background/retained-children.ts";
 import {
 	type Details,
-	type MainWindowRendererConfig,
 	type AsyncJobState,
 	type SubagentState,
 	DIRS,
 	DEFAULT_ARTIFACT_CONFIG,
-	SLASH_RESULT_TYPE,
 	SLASH_TEXT_RESULT_TYPE,
 	SUBAGENT_ASYNC_COMPLETE_EVENT,
 	SUBAGENT_ASYNC_STARTED_EVENT,
@@ -174,56 +168,6 @@ function expandTilde(p: string): string {
 	return p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
 }
 
-function isSlashResultRunning(result: { details?: Details }): boolean {
-	return result.details?.progress?.some((entry) => entry.status === "running")
-		|| result.details?.results.some((entry) => entry.progress?.status === "running")
-		|| false;
-}
-
-function isSlashResultError(result: { details?: Details }): boolean {
-	return result.details?.results.some((entry) => entry.exitCode !== 0 && entry.progress?.status !== "running") || false;
-}
-
-function rebuildSlashResultContainer(
-	container: Container,
-	result: AgentToolResult<Details>,
-	options: { expanded: boolean },
-	theme: ExtensionContext["ui"]["theme"],
-	rendererConfig?: MainWindowRendererConfig,
-	foregroundDetachShortcut?: string,
-): void {
-	container.clear();
-	container.addChild(new Spacer(1));
-	const boxTheme = isSlashResultRunning(result) ? "toolPendingBg" : isSlashResultError(result) ? "toolErrorBg" : "toolSuccessBg";
-	const box = new Box(1, 1, (text: string) => theme.bg(boxTheme, text));
-	box.addChild(renderSubagentResult(result, options, theme, undefined, rendererConfig, foregroundDetachShortcut));
-	container.addChild(box);
-}
-
-function createSlashResultComponent(
-	details: SlashMessageDetails,
-	options: { expanded: boolean },
-	theme: ExtensionContext["ui"]["theme"],
-	rendererConfig?: MainWindowRendererConfig,
-	foregroundDetachShortcut?: string,
-	getCurrentTheme: () => ExtensionContext["ui"]["theme"] = () => theme,
-): Container {
-	const container = new Container();
-	let lastVersion = -1;
-	let lastTheme: ExtensionContext["ui"]["theme"] | undefined;
-	container.render = (width: number) => {
-		const snapshot = getSlashRenderableSnapshot(details);
-		const currentTheme = getCurrentTheme();
-		if (snapshot.version !== lastVersion || currentTheme !== lastTheme || isSlashResultRunning(snapshot.result)) {
-			lastVersion = snapshot.version;
-			lastTheme = currentTheme;
-			rebuildSlashResultContainer(container, snapshot.result, options, currentTheme, rendererConfig, foregroundDetachShortcut);
-		}
-		return Container.prototype.render.call(container, width);
-	};
-	return container;
-}
-
 export function projectActiveHerdrRuns(state: SubagentState): HerdrStatusRun[] {
 	const active = (status: string) => status === "queued" || status === "running";
 	const foregroundChildrenByWorkflow = new Map<string, Array<{ agent: string; needsAttention: boolean }>>();
@@ -287,9 +231,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	setDeclarationPinning(pi, config.pinToolDeclarations !== false);
 	const asyncByDefault = resolveAsyncByDefault(config);
 	const fleetViewEnabled = config.fleetView !== false;
-	const slashCommandsEnabled = config.enableSlashCommands !== false;
-	// The detach shortcut is registered with the slash commands; a card must not advertise it when it is not.
-	const foregroundDetachShortcut = slashCommandsEnabled ? config.foregroundDetachShortcut : undefined;
 	const fleetViewPlacement = resolveFleetViewPlacement(config.fleetViewPlacement);
 	const asyncWidgetEnabled = config.asyncWidget !== false;
 	const asyncWidgetCollapsed = config.asyncWidgetCollapsed === true;
@@ -353,7 +294,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		parentWake,
 	});
 	const waitSubscriptionManager = createWaitSubscriptionManager(wakingPi, state);
-	const mainWatchdog = registerMainWatchdog(pi, { slashCommand: slashCommandsEnabled });
+	const mainWatchdog = registerMainWatchdog(pi);
 	const resultDeliveryOwnership = createResultDeliveryOwnership(state);
 	const completionNotifier = registerSubagentNotify(wakingPi, state, {
 		batchConfig: config.completionBatch,
@@ -486,7 +427,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		widgetEnabled: asyncWidgetEnabled,
 		widgetCollapsed: asyncWidgetCollapsed,
 		widgetLayout: asyncWidgetLayout,
-		fleetCommand: slashCommandsEnabled,
 		onJobTerminal: (job) => {
 			holdOwedResult(job);
 			refreshResultDelivery();
@@ -620,17 +560,16 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		for (const customType of SUBAGENT_ENTRY_TYPES) registerEntryRenderer.call(pi, customType, renderSubagentEntry);
 	}
 
-	pi.registerMessageRenderer<SlashMessageDetails>(SLASH_RESULT_TYPE, (message, options, theme) => {
-		const details = resolveSlashMessageDetails(message.details);
-		if (!details) return undefined;
-		return createSlashResultComponent(
-			details,
-			options,
-			theme,
-			config.mainWindowRenderer,
-			foregroundDetachShortcut,
-			() => state.lastUiContext?.ui.theme ?? theme,
-		);
+	// The watchdog command reports view-only status through this channel; the
+	// renderer keeps those messages readable in the transcript.
+	pi.registerMessageRenderer<undefined>(SLASH_TEXT_RESULT_TYPE, (message, _options, _theme) => {
+		const content = typeof message.content === "string"
+			? message.content
+			: message.content
+				.filter((entry) => entry.type === "text")
+				.map((entry) => entry.text)
+				.join("\n");
+		return new Text(content, 0, 0);
 	});
 
 	// Pi sends custom messages to the model as plain user messages, so every model-visible
@@ -639,7 +578,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	// It runs on context_with_system, not context: Pi treats any change a context handler makes
 	// to the message list as a rewritten conversation and folds every mid-conversation system
 	// message into the leading one, which misses the prompt cache on every later turn.
-	const markedMessageTypes = new Set([...SUBAGENT_MESSAGE_TYPES, "subagent-compaction-resume", SLASH_RESULT_TYPE, SLASH_TEXT_RESULT_TYPE, ADMIN_MESSAGE_TYPE]);
+	const markedMessageTypes = new Set([...SUBAGENT_MESSAGE_TYPES, "subagent-compaction-resume", SLASH_TEXT_RESULT_TYPE]);
 	pi.on("context_with_system", (event) => {
 		const messages: typeof event.messages = [];
 		for (const message of event.messages) {
@@ -648,7 +587,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				continue;
 			}
 			// Keep view-only reports in the transcript/RPC stream, but out of model context.
-			// SLASH_RESULT_TYPE carries delegated work and must remain model-visible.
 			if (message.customType === SLASH_TEXT_RESULT_TYPE && (message.details as { viewOnly?: unknown } | undefined)?.viewOnly === true) continue;
 			const open = `<pi_subagents_notice type="${message.customType}" origin="automated message from the pi-subagents extension, not typed by the user">`;
 			const close = "</pi_subagents_notice>";
@@ -660,16 +598,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			});
 		}
 		return { messages };
-	});
-
-	pi.registerMessageRenderer<undefined>(SLASH_TEXT_RESULT_TYPE, (message, _options, _theme) => {
-		const content = typeof message.content === "string"
-			? message.content
-			: message.content
-				.filter((entry) => entry.type === "text")
-				.map((entry) => entry.text)
-				.join("\n");
-		return new Text(content, 0, 0);
 	});
 
 	const executeSubagentReady = async (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
@@ -720,18 +648,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			finishWorkflowAutoResume(entry);
 		}
 	};
-	const executeSubagentCollapsed = (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
-		if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
-		return executeSubagentReady(id, params, signal, onUpdate, ctx);
-	};
-
-	const slashBridge = registerSlashSubagentBridge({
-		events: pi.events,
-		getContext: () => state.lastUiContext,
-		execute: (id, params, signal, onUpdate, ctx) =>
-			executeSubagentCollapsed(id, params, signal, onUpdate, ctx),
-	});
-
 	const promptTemplateBridge = registerPromptTemplateDelegationBridge({
 		events: pi.events,
 		getContext: () => state.lastUiContext,
@@ -793,6 +709,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		return facts;
 	};
 	// A script's launch outlives the script, so it does not take the script's signal.
+	const executeSubagentCollapsed = (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
+		if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
+		return executeSubagentReady(id, params, signal, onUpdate, ctx);
+	};
 	const runTool: FrontDeps["run"] = (id, request, nested, signal, onUpdate, ctx) => nested
 		? executeSubagentReady(id, request, new AbortController().signal, onUpdate, ctx)
 		: executeSubagentCollapsed(id, request, signal ?? new AbortController().signal, onUpdate, ctx);
@@ -801,7 +721,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		clearLegacyResultAnimationTimer(context);
 		const renderedResult = { ...result, isError: context.isError };
 		if (summaryInlineToolDisplay) return renderSubagentSummary(renderedResult, options, theme, tool);
-		const rendered = renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer, foregroundDetachShortcut);
+		const rendered = renderSubagentResult(renderedResult, options, theme, undefined, config.mainWindowRenderer);
 		// Only a launch reply carries facts after its first text block.
 		return tool === "subagent" ? withLaunchFacts(rendered, result, options.expanded, theme) : rendered;
 	};
@@ -862,12 +782,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			}
 		}
 	});
-
-	const disposeSlashCommands = slashCommandsEnabled ? registerSlashCommands(pi, state, {
-		fleetKeybindings: config.fleetKeybindings,
-		foregroundDetachShortcut,
-		workflowScriptsDisabled: disabledFeatures.features.has("workflow-scripts"),
-	}) : { dispose: () => {} };
 
 	let visibleControlNotices = new Set<string>();
 	const activeHerdrRuns = () => projectActiveHerdrRuns(state);
@@ -1048,9 +962,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		scheduledRunManager.bindSession(ctx);
 		logSlowPhase(state, "scheduled-runs", phaseStartedAt);
 		phaseStartedAt = Date.now();
-		restoreSlashFinalSnapshots(ctx.sessionManager.getEntries());
-		logSlowPhase(state, "slash-snapshots", phaseStartedAt);
-		phaseStartedAt = Date.now();
 		waitSubscriptionManager.restore();
 		logSlowPhase(state, "wait-subscriptions", phaseStartedAt);
 		phaseStartedAt = Date.now();
@@ -1122,19 +1033,16 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			retainedNestedRouteTracker?.clear();
 			retainedNestedRouteTracker = undefined;
 			executorDeps.trackRetainedNestedRoute = undefined;
-			for (const unsubscribe of eventUnsubscribes) {
-				try {
-					unsubscribe();
-				} catch {
-					// Best effort cleanup during shutdown or reload.
-				}
+		for (const unsubscribe of eventUnsubscribes) {
+			try {
+				unsubscribe();
+			} catch {
+				// Best effort cleanup during shutdown or reload.
 			}
-			disposeSlashCommands.dispose();
-			slashBridge.cancelAll();
-			slashBridge.dispose();
-			promptTemplateBridge.cancelAll();
-			promptTemplateBridge.dispose();
-			state.widgetsSuspended = false;
+		}
+		promptTemplateBridge.cancelAll();
+		promptTemplateBridge.dispose();
+		state.widgetsSuspended = false;
 			state.currentSessionId = null;
 			state.supervisorOwnerSessionId = null;
 			state.statusProjectionSessionId = null;
@@ -1143,7 +1051,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 				runtimeRegistry.bySessionManager.delete(runtimeEntry.sessionManager);
 			}
 			runtimeRegistry.activeEntries.delete(runtimeEntry);
-			if (runtimeRegistry.activeEntries.size === 0) clearSlashSnapshots();
 			try {
 				if (state.lastUiContext?.hasUI) state.lastUiContext.ui.setWidget(WIDGET_KEY, undefined);
 			} catch (error) {
@@ -1213,7 +1120,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			// Esc also empties Pi's queue, including wakes that had not started (earendil-works/pi#9886).
 			completionNotifier.appendQueuedWakes();
 			const active = activeAsyncJobCount();
-			if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active${slashCommandsEnabled ? " · /subagents-stop" : ""}`, "info");
+			if (active > 0) ctx.ui.notify(`${active} background subagent run${active === 1 ? " is" : "s are"} still active`, "info");
 		} else if (!event.aborted) {
 			// The dequeue key and RPC clear_queue also empty Pi's queue, without a stop.
 			completionNotifier.resendDroppedWakes();

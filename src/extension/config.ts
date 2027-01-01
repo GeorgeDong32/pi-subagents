@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Key } from "@earendil-works/pi-tui";
 import { FLEET_KEYBINDING_ACTIONS, RUNNER_LAUNCHER_NAME_PATTERN, RUNNER_LAUNCHER_NAME_RULE, type ArtifactDirPreference, type ExtensionConfig } from "../shared/types.ts";
 import { validateMissionStoreConfig } from "../missions/store.ts";
 import { validateAuthorityPolicy } from "../policy/authority.ts";
@@ -24,11 +23,6 @@ const REMOVED_CONFIG_KEYS: Record<string, string> = {
 
 const ARTIFACT_DIR_PREFERENCES = new Set<ArtifactDirPreference>(["project", "session", "temp"]);
 const FLEET_KEYBINDING_ACTION_SET = new Set<string>(FLEET_KEYBINDING_ACTIONS);
-const KEY_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
-const BASE_KEY_IDS = new Set([
-	..."abcdefghijklmnopqrstuvwxyz0123456789",
-	...Object.values(Key).flatMap((value) => typeof value === "string" ? [value.toLowerCase()] : []),
-]);
 
 class PrunedForkConfigError extends Error {}
 
@@ -45,16 +39,6 @@ function validateForkContextConfig(value: unknown): void {
 	if (config.mode === "pruned" && config.model === undefined) {
 		throw new PrunedForkConfigError('config.forkContext.model is required when config.forkContext.mode is "pruned"');
 	}
-}
-
-function isValidKeyId(value: string): boolean {
-	if (value !== value.trim()) return false;
-	const parts = value.toLowerCase().split("+");
-	const base = parts.pop();
-	if (!base || !BASE_KEY_IDS.has(base)) return false;
-	return parts.length <= KEY_MODIFIERS.size
-		&& new Set(parts).size === parts.length
-		&& parts.every((modifier) => KEY_MODIFIERS.has(modifier));
 }
 
 export function resolveScheduledStoreRoot(value: string): string {
@@ -196,10 +180,6 @@ function validateConfig(config: Record<string, unknown>): void {
 			|| config.checkpointBeforeDeadlineMs > 2_147_483_647)) {
 		throw new Error("config.checkpointBeforeDeadlineMs must be a positive integer no larger than 2147483647");
 	}
-	if (config.foregroundDetachShortcut !== undefined
-		&& (typeof config.foregroundDetachShortcut !== "string" || !isValidKeyId(config.foregroundDetachShortcut))) {
-		throw new Error("config.foregroundDetachShortcut must be a valid keybinding string such as \"ctrl+b\"");
-	}
 	if (config.artifactDir !== undefined && !ARTIFACT_DIR_PREFERENCES.has(config.artifactDir as ArtifactDirPreference)) {
 		throw new Error(`config.artifactDir must be "project", "session", or "temp"`);
 	}
@@ -235,9 +215,6 @@ function validateConfig(config: Record<string, unknown>): void {
 	}
 	if (config.pinToolDeclarations !== undefined && typeof config.pinToolDeclarations !== "boolean") {
 		throw new Error("config.pinToolDeclarations must be a boolean");
-	}
-	if (config.enableSlashCommands !== undefined && typeof config.enableSlashCommands !== "boolean") {
-		throw new Error("config.enableSlashCommands must be a boolean");
 	}
 	if (config.autoResume !== undefined && typeof config.autoResume !== "boolean") {
 		throw new Error("config.autoResume must be a boolean");
