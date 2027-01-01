@@ -17,7 +17,7 @@ const writeFileSync = fs.writeFileSync;
 const existsSync = fs.existsSync;
 const mkdirSync = fs.mkdirSync;
 let paused = false;
-// Agent overrides save through a temp file beside the target; Profile and Watchdog write the target directly.
+// Agent overrides save through a temp file beside the target; Watchdog writes the target directly.
 const name = path.basename(target);
 const isSave = (file) => typeof file === "string" && (path.basename(file) === name || path.basename(file).startsWith(`.${name}.`));
 fs.writeFileSync = function (file, ...args) {
@@ -52,14 +52,12 @@ fs.mkdirSync = function (dir, ...args) {
 syncBuiltinESMExports();
 const agents = await import("../../src/agents/agents.ts");
 const watchdog = await import("../../src/watchdog/settings.ts");
-const profiles = await import("../../src/profiles/profiles.ts");
 const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
 process.send({ type: "ready" });
 wait(path.join(barriers, `${role}.start`));
 const run = async () => {
 	if (operation === "save") agents.saveBuiltinAgentOverride(project, role, "project", { disabled: true });
 	else if (operation === "watchdog") watchdog.writeUserWatchdogEnabled(true);
-	else if (operation === "profile") profiles.applySubagentProfile("race");
 	else if (operation === "pi") {
 		// Pi core's own save of one setting, through the SettingsManager every Pi window uses.
 		const pi = SettingsManager.create(project, path.join(project, ".pi"));

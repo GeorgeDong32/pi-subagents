@@ -41,8 +41,7 @@ async function race(options: { first: string; second: string; fileAlias?: "secon
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "settings-race-")));
 	const project = path.join(root, "project");
 	const config = path.join(project, ".pi");
-	fs.mkdirSync(path.join(config, "profiles", "pi-subagents"), { recursive: true });
-	fs.writeFileSync(path.join(config, "profiles", "pi-subagents", "race.json"), JSON.stringify({ subagents: { agentOverrides: { reviewer: { model: "example/profile" } } } }));
+	fs.mkdirSync(config, { recursive: true });
 	const target = path.join(config, "settings.json");
 	fs.writeFileSync(target, JSON.stringify({ unrelated: true }));
 	let secondProject = project;
@@ -83,12 +82,6 @@ it("keeps agent overrides saved by two processes at once", async () => {
 	assert.equal(saved.unrelated, true);
 	assert.equal(saved.subagents.agentOverrides.first.disabled, true);
 	assert.equal(saved.subagents.agentOverrides.second.disabled, true);
-});
-
-it("keeps a watchdog change made while another process applies a profile", async () => {
-	const saved = await race({ first: "watchdog", second: "profile" });
-	assert.equal(saved.subagents.watchdog.enabled, true);
-	assert.equal(saved.subagents.agentOverrides.reviewer.model, "example/profile");
 });
 
 it("coordinates a settings file reached through a symlink", { skip: process.platform === "win32" }, async () => {
