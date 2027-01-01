@@ -3787,7 +3787,7 @@ export function projectAsyncWidgetFrame(input: Omit<AsyncFrameProjectInput, "ful
 		tier: "full",
 		...(multiHeader ? { multiHeader } : {}),
 		jobs,
-		...(hidden ?? input.hidden ?? {}),
+		...(hidden ?? input.hidden),
 	};
 }
 

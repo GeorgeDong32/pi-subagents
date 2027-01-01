@@ -1164,7 +1164,7 @@ export class SubagentFleetStatus {
 
 	private buildFleetFrame(tree: FleetTreeRow[], window: { start: number; visibleCount: number; hiddenBelow: number }, width: number, theme: Theme): { frame: PresentationFleetFrame; treeKeyByIndex: Array<string | undefined> } {
 		const rows: PresentationFleetRow[] = [];
-		const treeKeyByIndex: Array<string | undefined> = new Array(tree.length).fill(undefined);
+		const treeKeyByIndex: Array<string | undefined> = Array.from({ length: tree.length }, () => undefined);
 		const nestedSeq = new Map<string, number>();
 		const isSelected = (key: string): boolean => this.active && this.selectedKey === key;
 		rows.push({ rowKind: "main", rowKey: "main", ...(isSelected("main") ? { selected: true } : {}) });
