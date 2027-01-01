@@ -145,7 +145,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		updateActiveRunIndex(asyncDir, "running");
 		return runId;
 	};
-	const scriptLaunch = (script: string): SavedLaunch => ({ source: "script", params: { workflowScript: script, cwd: tempDir, async: true, mission: false }, scriptDigest: sha256(script) });
+	const scriptLaunch = (script: string): SavedLaunch => ({ source: "script", params: { workflowScript: script, cwd: tempDir, async: true }, scriptDigest: sha256(script) });
 
 	it("relaunches a workflow replaced by /reload once, reusing its finished child and re-attaching its running one", { timeout: 30_000 }, async () => {
 		const nonce = `auto-reload-${Date.now()}`;
@@ -308,7 +308,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		// Another session relaunches it through options.reuseFrom, which repairs it there.
 		const other = await startRuntime("startup", `session-${nonce}-other`);
 		fs.writeFileSync(path.join(tempDir, `${nonce}.js`), script);
-		const launched = await other.tool("subagent_workflow").execute("repaired-elsewhere", { file: `./${nonce}.js`, async: true, options: { mission: false, reuseFrom: sourceId } }, new AbortController().signal, undefined, other.ctx);
+		const launched = await other.tool("subagent_workflow").execute("repaired-elsewhere", { file: `./${nonce}.js`, async: true, options: { reuseFrom: sourceId } }, new AbortController().signal, undefined, other.ctx);
 		const relaunchId = launched.details.asyncId;
 		assert.ok(relaunchId, launched.content[0]?.text);
 		assert.equal(readStatusFile(sourceId)?.workflow?.stopCause, "owner-exited");
@@ -370,7 +370,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const script = `const only = await runs.run("only", { agent: "echo", task: "Only ${nonce}" }); return only.output;`;
 		// Long enough to outlast the test's checks, short enough that a run nothing aborts still ends.
 		mockPi.onCall({ matchArgIncludes: `Only ${nonce}`, delay: 10_000, output: "late" });
-		const sourceId = writeCrashedRun(sessionId, { source: "resource", params: { workflow: resourceName, cwd: tempDir, async: true, mission: false }, scriptDigest: sha256(script) }, Date.now() - 60_000);
+		const sourceId = writeCrashedRun(sessionId, { source: "resource", params: { workflow: resourceName, cwd: tempDir, async: true }, scriptDigest: sha256(script) }, Date.now() - 60_000);
 		// The launch resolves the resource after its last check; cleaning the runtime there is "cleaned while launching".
 		let cleanUpDuringLaunch: (() => void) | undefined;
 		const registration = registerWorkflowResource({ sessionId, definition: { name: resourceName, version: 1, resolve: () => { cleanUpDuringLaunch?.(); return { script }; } } });
@@ -420,7 +420,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const nonce = `auto-stale-fail-${Date.now()}`;
 		const sessionId = `session-${nonce}`;
 		const resourceName = "test.gone-during-launch";
-		const sourceId = writeCrashedRun(sessionId, { source: "resource", params: { workflow: resourceName, cwd: tempDir, async: true, mission: false }, scriptDigest: sha256("return 1;") }, Date.now() - 60_000);
+		const sourceId = writeCrashedRun(sessionId, { source: "resource", params: { workflow: resourceName, cwd: tempDir, async: true }, scriptDigest: sha256("return 1;") }, Date.now() - 60_000);
 		// The launch resolves the resource after its last check: a reload there, then the resource is gone.
 		let reloadDuringLaunch: (() => void) | undefined;
 		const registration = registerWorkflowResource({ sessionId, definition: { name: resourceName, version: 1, resolve: () => { reloadDuringLaunch?.(); throw new Error("the resource is gone"); } } });
@@ -513,7 +513,7 @@ describe("auto-resuming interrupted workflows at session start", { skip: !availa
 		const nonce = `auto-fail-${Date.now()}`;
 		const sessionId = `session-${nonce}`;
 		const resourceName = "test.gone";
-		const sourceId = writeCrashedRun(sessionId, { source: "resource", params: { workflow: resourceName, cwd: tempDir, async: true, mission: false }, scriptDigest: sha256("return 1;") }, Date.now() - 60_000);
+		const sourceId = writeCrashedRun(sessionId, { source: "resource", params: { workflow: resourceName, cwd: tempDir, async: true }, scriptDigest: sha256("return 1;") }, Date.now() - 60_000);
 
 		const runtime = await startRuntime("startup", sessionId);
 		const [message] = await waitUntil("the failure message", () => runtime.autoResumeMessages().length > 0 && runtime.autoResumeMessages());

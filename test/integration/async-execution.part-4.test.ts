@@ -2089,7 +2089,7 @@ setInterval(() => {}, 1000);
 		});
 		const ctx = makeMinimalCtx(tempDir);
 		mockPi.onCall({ output: "first run" });
-		const launch = await executor.execute("launcher-workflow", { workflowScript: `return await runs.run("child", { agent: "sandboxed", task: "Work", acceptance: false })`, async: true, mission: false, capabilityCeiling: authority }, new AbortController().signal, undefined, ctx);
+		const launch = await executor.execute("launcher-workflow", { workflowScript: `return await runs.run("child", { agent: "sandboxed", task: "Work", acceptance: false })`, async: true, capabilityCeiling: authority }, new AbortController().signal, undefined, ctx);
 		assert.equal(launch.isError, undefined, launch.content[0]?.text);
 		await readAsyncPayload(launch.details!.asyncId!);
 		assert.equal(fs.existsSync(argvLog), true, "the workflow child ran wrapped");

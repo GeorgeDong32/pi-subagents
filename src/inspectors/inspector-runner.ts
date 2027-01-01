@@ -1,9 +1,6 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { parseMissionRecord } from "../missions/store.ts";
-import type { MissionRecord } from "../missions/types.ts";
 import { requestAsyncSteer, requestAsyncStop } from "../runs/background/control-channel.ts";
 import { formatAsyncRunTranscript } from "../runs/background/fleet-view.ts";
 import { steeringReceipt } from "../runs/background/steering.ts";
@@ -15,31 +12,19 @@ export interface RunnerOptions {
 	asyncDir: string;
 	runId: string;
 	index?: number;
-	missionPath?: string;
 	refreshMs: number;
 	allowSteer?: boolean;
 	allowStop?: boolean;
 	sessionRoots: string[];
 }
 
-function readMission(filePath: string | undefined): MissionRecord | undefined {
-	if (!filePath) return undefined;
-	try { return parseMissionRecord(JSON.parse(fs.readFileSync(filePath, "utf-8")), filePath); } catch { return undefined; }
-}
-
-export function formatInspectorDashboard(input: { status: AsyncStatus; asyncDir: string; index?: number; mission?: MissionRecord; allowSteer?: boolean; allowStop?: boolean; sessionRoots?: string[] }): string {
-	const { status, asyncDir, mission } = input;
+export function formatInspectorDashboard(input: { status: AsyncStatus; asyncDir: string; index?: number; allowSteer?: boolean; allowStop?: boolean; sessionRoots?: string[] }): string {
+	const { status, asyncDir } = input;
 	const lines = [
 		`pi-subagents inspector for ${status.runId}`,
 		"This inspector mirrors lifecycle artifacts; closing it does not stop the run.",
 		"",
 	];
-	if (mission) {
-		lines.push(`Mission: ${mission.title} (${mission.status})`, `Mission id: ${mission.id}`);
-		const open = mission.decisions.filter((decision) => decision.status === "open");
-		if (open.length) lines.push(`Open decisions: ${open.map((decision) => `${decision.id}: ${decision.title}`).join(" | ")}`);
-		lines.push("");
-	}
 	lines.push(formatAsyncRunTranscript(status, asyncDir, { index: input.index, lines: 60, sessionRoots: input.sessionRoots }));
 	const acceptsPlainGuidance = input.index !== undefined || status.mode === "single";
 	const controls = [input.allowSteer === false || !acceptsPlainGuidance ? undefined : "type guidance", input.allowSteer === false ? undefined : "steer <message>", input.allowStop === false ? undefined : "stop", "status"].filter(Boolean);
@@ -70,7 +55,6 @@ function parseArgs(argv: string[]): RunnerOptions {
 		asyncDir: path.resolve(asyncDir),
 		runId,
 		...(childIndex !== undefined ? { index: childIndex } : {}),
-		...(values.get("--mission-path") ? { missionPath: path.resolve(values.get("--mission-path")!) } : {}),
 		sessionRoots,
 		refreshMs,
 		allowSteer: values.get("--allow-steer") !== "false",
@@ -127,7 +111,7 @@ export function runInspector(argv = process.argv.slice(2), io: { input: NodeJS.R
 			io.output.write(`\x1b[2J\x1b[Hpi-subagents inspector\n\nLifecycle status for ${options.runId} is unavailable.\n`);
 			return;
 		}
-		io.output.write(`\x1b[2J\x1b[H${formatInspectorDashboard({ status, asyncDir: options.asyncDir, index: options.index, mission: readMission(options.missionPath), allowSteer: options.allowSteer, allowStop: options.allowStop, sessionRoots: options.sessionRoots })}${notice ? `\n\n${notice}` : ""}\n${"\n".repeat(rl.getCursorPos().rows)}`);
+		io.output.write(`\x1b[2J\x1b[H${formatInspectorDashboard({ status, asyncDir: options.asyncDir, index: options.index, allowSteer: options.allowSteer, allowStop: options.allowStop, sessionRoots: options.sessionRoots })}${notice ? `\n\n${notice}` : ""}\n${"\n".repeat(rl.getCursorPos().rows)}`);
 		rl.prompt(true);
 		if (isTerminal(status) && timer) {
 			clearInterval(timer);

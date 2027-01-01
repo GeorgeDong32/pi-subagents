@@ -10,7 +10,6 @@ import type { ResolvedSubagentCapabilityCeiling, SubagentCapabilityAudit } from 
 import type { AuthorityPolicyConfig } from "../policy/authority.ts";
 import type { ThinkingLevel } from "./model-info.ts";
 import type { SubagentFeature } from "./disabled-features.ts";
-import type { GlobalMissionIndexRecord, MissionRecord, MissionStoreConfig } from "../missions/types.ts";
 import type { ExtensionBindings } from "../runs/shared/extension-bindings.ts";
 import type { WorkflowChildPermitContext } from "./workflow-child-permit.ts";
 import type { WatchdogWarningDetails } from "../watchdog/types.ts";
@@ -1532,12 +1531,6 @@ export interface Details {
 	runtimeAcknowledgedExtensions?: RuntimeAcknowledgedChildExtensions;
 	/** Original launch contract whose persisted session is being revived. */
 	sourceLaunchContractDigest?: string;
-	/** Durable mission attached to this run, when mission mode was explicitly used. */
-	missionId?: string;
-	missionPath?: string;
-	/** Non-fatal automatic mission persistence failure. */
-	missionWarning?: string;
-	mission?: MissionRecord;
 	workflow?: {
 		value?: unknown;
 		failureKind?: WorkflowScriptFailureKind;
@@ -1582,11 +1575,6 @@ export interface Details {
 		mode: "off" | "live-card";
 		repoRelation: "same" | "other";
 		repoLabel?: string;
-	};
-	missions?: {
-		records?: MissionRecord[];
-		globalEntries?: GlobalMissionIndexRecord[];
-		warnings: string[];
 	};
 	/** Project-scoped recurring schedule records and run history for management actions. */
 	schedules?: {
@@ -2429,8 +2417,6 @@ export interface SubagentState {
 	artifactDirPreference?: ArtifactDirPreference;
 	/** Runtime authority snapshot used by optional inspector controls. */
 	authorityPolicy?: AuthorityPolicyConfig;
-	/** Runtime mission-store snapshot used by optional inspector context. */
-	missionStoreConfig?: MissionStoreConfig;
 	parentSessionFile?: string | null;
 	/** Extension-owned roots trusted for child session transcript reads. */
 	trustedSessionRoots?: string[];
@@ -2914,8 +2900,6 @@ export interface ExtensionConfig {
 	resultScanLogging?: "all" | "activity" | "off";
 	proactiveSkillSubagents?: ProactiveSkillSubagentsConfig | false;
 	scheduledRuns?: ScheduledRunsConfig;
-	/** Durable mission behavior. Missions are automatic by default; set enabled:false to disable auto-create. Explicit mission actions/fields still work. */
-	missions?: MissionStoreConfig;
 	/** Small fixed authority policy for the supported operational actions. */
 	authorityPolicy?: AuthorityPolicyConfig;
 }
@@ -3015,7 +2999,7 @@ export const POLL_INTERVAL_MS = 250;
 export const WIDGET_ANIMATION_INTERVAL_MS = 1000;
 export const MAX_WIDGET_JOBS = 4;
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 2;
-export const SUBAGENT_ACTIONS = ["list", "get", "models", "children.list", "guide", "validate", "create", "update", "delete", "eject", "disable", "enable", "reset", "mission.create", "mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close", "worktree.discard", "worktree.cleanup", "lane.status", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.show", "refine.rollback", "inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close", "status", "debug.run", "grant-spawn-budget", "interrupt", "resume", "steer", "stop", "wait", "reply", "command.status", "command.yield", "command.cancel", "dismiss", "doctor", "watchdog.status", "watchdog.check", "watchdog.configure", "watchdog.recommend-model", "schedule.create", "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"] as const;
+export const SUBAGENT_ACTIONS = ["list", "get", "models", "children.list", "guide", "validate", "create", "update", "delete", "eject", "disable", "enable", "reset", "worktree.discard", "worktree.cleanup", "lane.status", "lane.recordMerge", "lane.recordSupersession", "refine", "refine.show", "refine.rollback", "inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close", "status", "debug.run", "grant-spawn-budget", "interrupt", "resume", "steer", "stop", "wait", "reply", "command.status", "command.yield", "command.cancel", "dismiss", "doctor", "watchdog.status", "watchdog.check", "watchdog.configure", "watchdog.recommend-model", "schedule.create", "schedule.list", "schedule.show", "schedule.history", "schedule.pause", "schedule.resume", "schedule.run", "schedule.run-due", "schedule.delete"] as const;
 
 export const DEFAULT_FORK_PREAMBLE =
 	"You are a delegated subagent running from a fork of the parent session. " +

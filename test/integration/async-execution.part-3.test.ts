@@ -1451,7 +1451,7 @@ export default function() {
 		mockPi.onCall({ output: "Initial workflow child complete" });
 		const launch = await executor.execute(
 			"workflow-parent-authority-launch",
-			{ workflowScript: `return await runs.run("planner", { agent: "planner", task: "Plan", acceptance: false })`, async: true, mission: false, capabilityCeiling: parentAuthority },
+			{ workflowScript: `return await runs.run("planner", { agent: "planner", task: "Plan", acceptance: false })`, async: true, capabilityCeiling: parentAuthority },
 			new AbortController().signal, undefined, ctx,
 		) as AsyncExecutionResult;
 		assert.ok(!launch.isError, launch.content[0]?.text);
@@ -1496,7 +1496,7 @@ export default function() {
 		mockPi.onCall({ output: "Built" });
 		const launch = await executor.execute(
 			"workflow-child-cwd-launch",
-			{ workflowScript: `return await runs.run("build", { agent: "builder", task: "Build", cwd: ${JSON.stringify(childCwd)}, worktree: false, acceptance: false })`, async: true, mission: false, capabilityCeiling: ceiling },
+			{ workflowScript: `return await runs.run("build", { agent: "builder", task: "Build", cwd: ${JSON.stringify(childCwd)}, worktree: false, acceptance: false })`, async: true, capabilityCeiling: ceiling },
 			new AbortController().signal, undefined, ctx,
 		) as AsyncExecutionResult;
 		assert.ok(!launch.isError, launch.content[0]?.text);

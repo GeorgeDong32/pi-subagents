@@ -16,8 +16,6 @@ export interface TmuxInspectorBinding {
 	serverPid?: string;
 	openedAt: string;
 	tmuxVersion?: string;
-	missionId?: string;
-	missionPath?: string;
 	command: string;
 }
 
@@ -153,7 +151,6 @@ export async function openTmuxInspector(
 		...(server.ok ? { serverPid: server.data } : {}),
 		openedAt: (context.now?.() ?? new Date()).toISOString(),
 		tmuxVersion: detected.data,
-		...(launch.mission ? { missionId: launch.mission.id, missionPath: launch.mission.path } : {}),
 		command: launch.displayCommand,
 	};
 	try {

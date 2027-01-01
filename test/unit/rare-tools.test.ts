@@ -108,7 +108,6 @@ it("send the executor each rare tool op as its old action with the flat fields",
 	const { tools, requests } = rareToolsWithRecorder();
 	const table: Array<[string, Record<string, string>, Record<string, unknown>]> = [
 		["subagent_schedule", { list: "schedule.list", show: "schedule.show", history: "schedule.history", pause: "schedule.pause", resume: "schedule.resume", run: "schedule.run", "run-due": "schedule.run-due", delete: "schedule.delete" }, { id: "s1" }],
-		["subagent_mission", { create: "mission.create", list: "mission.list", show: "mission.show", update: "mission.update", "resolve-decision": "mission.resolve-decision", "attach-run": "mission.attach-run", close: "mission.close" }, { missionId: "m1", id: "r1" }],
 		["subagent_lane", { status: "lane.status", recordMerge: "lane.recordMerge", recordSupersession: "lane.recordSupersession" }, { handoffPath: "h.json", laneId: "l1" }],
 		["subagent_worktree", { cleanup: "worktree.cleanup", discard: "worktree.discard" }, { repo: "/repo", mode: "plan" }],
 		["subagent_agent_edit", { create: "create", update: "update", delete: "delete", eject: "eject", disable: "disable", enable: "enable", reset: "reset" }, { agent: "auditor", agentScope: "user" }],
@@ -142,9 +141,8 @@ it("send the executor each rare tool op as its old action with the flat fields",
 it("leave out exactly the rare tools of each disabled feature", () => {
 	const names = (config: Parameters<typeof resolveDisabledFeatureSurface>[0]) => rareFronts(resolveDisabledFeatureSurface(config)).map((front) => front.name);
 	const all = names({});
-	assert.deepEqual(all, ["subagent_schedule", "subagent_mission", "subagent_lane", "subagent_worktree", "subagent_agent_edit", "subagent_refine", "subagent_watchdog", "subagent_inspector", "subagent_project", "subagent_spawn_budget", "subagent_child_command", "subagent_dismiss"]);
+	assert.deepEqual(all, ["subagent_schedule", "subagent_lane", "subagent_worktree", "subagent_agent_edit", "subagent_refine", "subagent_watchdog", "subagent_inspector", "subagent_project", "subagent_spawn_budget", "subagent_child_command", "subagent_dismiss"]);
 	const removed: Array<[SubagentFeature, string[]]> = [
-		["missions", ["subagent_mission"]],
 		["lane-management", ["subagent_lane", "subagent_worktree"]],
 		["agent-management", ["subagent_agent_edit", "subagent_refine"]],
 		["watchdog", ["subagent_watchdog"]],
@@ -169,7 +167,6 @@ it("declare the fields a model could send the old subagent tool for their action
 	const fronts = new Map(rareFronts(undefined).map((front) => [front.name, front]));
 	const accepted: Array<[string, Record<string, unknown>]> = [
 		["subagent_schedule", { op: "create", every: "6h", file: "nightly.js", baseRef: "main", timeoutMs: 600000, cwd: "/repo" }],
-		["subagent_mission", { op: "show", missionId: "m1", cwd: "/repo" }],
 		["subagent_lane", { op: "status", laneId: "l1", handoffPath: "h.json", cwd: "/repo" }],
 		["subagent_worktree", { op: "cleanup", mode: "plan", cwd: "/repo" }],
 		["subagent_agent_edit", { op: "update", agent: "auditor", config: { tools: "read, bash" }, cwd: "/repo" }],
@@ -213,13 +210,9 @@ describe("rare tools", () => {
 
 	it("are registered only when their feature is on", { timeout: 60_000 }, async () => {
 		const all = await runSession({ steps: [] });
-		assert.ok(all.registered.includes("subagent_schedule") && all.registered.includes("subagent_mission"), all.registered.join(", "));
+		assert.ok(all.registered.includes("subagent_schedule"), all.registered.join(", "));
 		const noSchedules = await runSession({ steps: [], config: { scheduledRuns: { enabled: false } } });
 		assert.ok(!noSchedules.registered.includes("subagent_schedule"));
-		assert.ok(noSchedules.registered.includes("subagent_mission"));
-		const noMissions = await runSession({ steps: [], config: { disabledFeatures: ["missions"] } });
-		assert.ok(!noMissions.registered.includes("subagent_mission"));
-		assert.ok(noMissions.registered.includes("subagent_schedule"));
 	});
 
 	it("give a resumed session that never had tool_search an appended tool change, not a new first system message", { timeout: 60_000 }, async () => {

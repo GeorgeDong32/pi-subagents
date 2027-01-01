@@ -111,7 +111,6 @@ const CALL_ROW_FIELDS: Record<string, (args: Record<string, unknown>) => Array<s
 	subagent_wait: (args) => [shortId(args.id) ?? (args.all === true ? "all" : undefined)],
 	subagent_reply: (args) => [shortId(args.replyTo)],
 	subagent_schedule: (args) => [text(args.name) ?? shortId(args.id)],
-	subagent_mission: (args) => [text(args.missionId) ?? named(args.mission, "title")],
 	subagent_lane: (args) => [text(args.laneId)],
 	subagent_worktree: (args) => [text(args.repo) ?? text(args.handoffPath)],
 	subagent_agent_edit: (args) => [text(args.agent) ?? named(args.config, "name")],

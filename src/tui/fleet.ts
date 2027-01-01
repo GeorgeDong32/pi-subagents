@@ -1510,7 +1510,6 @@ export async function openSubagentFleet(ctx: ExtensionContext, state: SubagentSt
 			sessionRoots: state.trustedSessionRoots,
 			cwd: state.baseCwd,
 			...(state.authorityPolicy ? { authorityPolicy: state.authorityPolicy } : {}),
-			...(state.missionStoreConfig ? { missions: state.missionStoreConfig } : {}),
 			plugins: options.inspectorPlugins?.(),
 			...(options.inspectorEnv ? { env: options.inspectorEnv } : {}),
 		}), `Failed to open inspector for async run ${input.runId}.`),

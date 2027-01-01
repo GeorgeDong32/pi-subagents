@@ -30,7 +30,7 @@ import { resolveDisabledFeatureSurface } from "../shared/disabled-features.ts";
 import type { SubagentParamsLike } from "../runs/foreground/subagent-executor.ts";
 import { createAsyncJobTracker } from "../runs/background/async-job-tracker.ts";
 import { getActiveAsyncCapacitySnapshot, resolveAbandonedSlotReleaseAfterMs, resolveMaxActiveAsyncRunsPerSession } from "../runs/background/active-async-capacity.ts";
-import { cleanupResultIndexes, missionObserverResultCandidateFiles, resultFilePath } from "../runs/background/result-files.ts";
+import { cleanupResultIndexes, resultFilePath } from "../runs/background/result-files.ts";
 import { ASYNC_RETENTION_DELAY_MS, cleanupAsyncRetention } from "../runs/background/async-retention.ts";
 import { createResultWatcher } from "../runs/background/result-watcher.ts";
 import { createResultDeliveryOwnership } from "../runs/background/result-delivery-ownership.ts";
@@ -63,11 +63,8 @@ import { autoResumeFailureText, cancelPendingWorkflowAutoResumes, finishWorkflow
 import { recordWorkflowResumeRefusal, releaseWorkflowResumeClaim, resumedRunStarted } from "../workflows/workflow-resume-claim.ts";
 import { workflowResumeRefusal } from "../workflows/workflow-resume.ts";
 import { flattenSubagentToolOptions } from "./subagent-options.ts";
-import { collectGoalContinuationNotices } from "../missions/goal-driver.ts";
 import { restoreForegroundRunHistory } from "../runs/foreground/foreground-history.ts";
 import { createInterruptedElsewhereCollector } from "../runs/background/interrupted-elsewhere.ts";
-import { resolveMissionStoreLocation } from "../missions/store.ts";
-import { listRetainedChildren } from "../runs/background/retained-children.ts";
 import {
 	type Details,
 	type AsyncJobState,
@@ -248,7 +245,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		completionOwnerId: currentCompletionOwnerId(),
 		artifactDirPreference: config.artifactDir ?? DEFAULT_ARTIFACT_CONFIG.dir,
 		...(config.authorityPolicy ? { authorityPolicy: config.authorityPolicy } : {}),
-		...(config.missions ? { missionStoreConfig: config.missions } : {}),
 		parentSessionFile: null,
 		trustedSessionRoots: [],
 		subagentInProgress: false,
@@ -344,7 +340,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			}
 		}, { placement: fleetViewPlacement, onWorkflowCoverageChange: setInlineWorkflowCoverage, seamDraw: (frame) => presentationHost.draw("fleet", frame).result })
 		: undefined;
-	let goalTurnId = 0;
 	let releaseHostSessionLiveness = () => {};
 	const scheduledStoreRoot = config.scheduledRuns?.storeRoot === undefined ? undefined : resolveScheduledStoreRoot(config.scheduledRuns.storeRoot);
 	const scheduledRunManager = createScheduledRunManager({
@@ -395,8 +390,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		if (owedResultRunIds.size > 0) return true;
 		if (activeAsyncJobCount() > 0) return true;
 		if (state.foregroundControls.size > 0) return true;
-		if (scheduledRunManager.observedCompletionRunIds().size > 0) return true;
-		return missionObserverResultCandidateFiles(DIRS.results).length > 0;
+		return scheduledRunManager.observedCompletionRunIds().size > 0;
 	};
 	const discoverAgentsForRuntime = (cwd: string, scope: AgentScope, preferredModelProvider?: string, options: { projectTrusted?: boolean } = {}) => {
 		if (listRuntimeAgentConfigs(pi).length === 0) return discoverAgents(cwd, scope, preferredModelProvider, { globalNpmRoot: globalRoot, projectTrusted: options.projectTrusted });
@@ -753,34 +747,12 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_end", async (_event, ctx) => {
-		try {
-			parentWake.agentEnded();
-			// A headless host may dispose the session as soon as this turn settles, so hand
-			// finished results to Pi now; Pi runs the queued completion turn after agent_end.
-			// A failed drain rejects without this step so its deadline stays exact.
-			// The parent ended its turn to wait for the wake, so the drain lasts as long as a run may.
-			if (!ctx.hasUI) await drainOutstandingWork({ state, events: pi.events, hasPendingSupervisorRequest: supervisorChannel.hasPendingRequests, timeoutMs: resolveConfigDefaultTimeoutMs(config.timeoutMs) }).then(resultWatcher.deliverPendingResults);
-		} finally {
-			// Deliver notices after a failed drain without suppressing its rejection.
-			const ownerSessionId = state.currentSessionId;
-			if (ownerSessionId) {
-				goalTurnId += 1;
-				try {
-					const location = resolveMissionStoreLocation({ projectRoot: state.baseCwd, ...(config.missions ? { config: config.missions } : {}) });
-					const retainedChildren = listRetainedChildren(DIRS.async, ownerSessionId);
-					for (const notice of collectGoalContinuationNotices({ location, ownerSessionId, retainedChildren, turnId: goalTurnId })) {
-						handleSubagentControlNotice({
-							pi: parentWake,
-							state,
-							visibleControlNotices: new Set(),
-							details: { source: "goal", event: notice.event, noticeText: notice.message },
-						});
-					}
-				} catch (error) {
-					console.error("Failed to evaluate goal missions:", error);
-				}
-			}
-		}
+		parentWake.agentEnded();
+		// A headless host may dispose the session as soon as this turn settles, so hand
+		// finished results to Pi now; Pi runs the queued completion turn after agent_end.
+		// A failed drain rejects without this step so its deadline stays exact.
+		// The parent ended its turn to wait for the wake, so the drain lasts as long as a run may.
+		if (!ctx.hasUI) await drainOutstandingWork({ state, events: pi.events, hasPendingSupervisorRequest: supervisorChannel.hasPendingRequests, timeoutMs: resolveConfigDefaultTimeoutMs(config.timeoutMs) }).then(resultWatcher.deliverPendingResults);
 	});
 
 	let visibleControlNotices = new Set<string>();
@@ -891,7 +863,6 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const resetSessionState = (ctx: ExtensionContext, recovering: boolean, startup: boolean, previousSessionFile?: string) => {
 		state.widgetsSuspended = false;
 		state.baseCwd = ctx.cwd;
-		goalTurnId = 0;
 		state.currentSessionId = resolveCurrentSessionId(ctx.sessionManager);
 		recordSessionStart(state.currentSessionId, startup);
 		// Pi passes previousSessionFile only for new/resume/fork, after tearing that session down in this process.

@@ -99,17 +99,6 @@ const WorkflowPreflightOverride = Type.Object({
 	lanes: Type.Array(WorkflowPreflightLane, { maxItems: 64 }),
 }, { additionalProperties: false, description: "workflow: true or a script path only; display-only hints; coverage warns." });
 
-// Runtime mission handlers validate these untrusted nested objects loudly. Keeping
-// their provider schema shallow avoids repeating a full durable-record schema in
-// every tool request.
-const MissionLaunchOverride = Type.Unsafe({
-	anyOf: [
-		{ type: "object", additionalProperties: true },
-		{ type: "boolean" },
-	],
-});
-const MissionUpdateOverride = Type.Unsafe({ type: "object", additionalProperties: true });
-
 const ControlOverrides = Type.Object({
 	enabled: Type.Optional(Type.Boolean({ description: "Enable/disable subagent control attention tracking for this run" })),
 	needsAttentionAfterMs: Type.Optional(Type.Integer({ minimum: 1, description: "No-observed-activity window before a run needs attention" })),
@@ -182,14 +171,6 @@ const SubagentParamProperties = {
 	timezone: Type.Optional(Type.String({ description: "IANA/UTC." })),
 	overlap: Type.Optional(Type.String({ enum: ["skip"] })),
 	catchUp: Type.Optional(Type.String({ enum: ["none", "latest"], description: "Missed; default latest." })),
-	missionId: Type.Optional(Type.String({ description: "Existing mission to attach to a workflow or schedule.create; read guide missions for lifecycle and retention." })),
-	mission: Type.Optional(Type.Unsafe({ ...MissionLaunchOverride, description: "false disables; true invalid. Object: exactly one non-empty title or summary; objective/labels optional; goal only true, requires budget.tokens." })),
-	missionUpdate: Type.Optional(Type.Unsafe({ ...MissionUpdateOverride, description: "Mission patch; read guide missions." })),
-	missionStatus: Type.Optional(Type.String()),
-	missionScope: Type.Optional(Type.String({ description: "project (default) or global pointer index." })),
-	runMode: Type.Optional(Type.String({ description: "Attached run mode." })),
-	runStatus: Type.Optional(Type.String({ description: "Attached run status." })),
-	summary: Type.Optional(Type.String({ description: "Mission close summary." })),
 	// Agent configuration for create/update (nested to avoid conflicts with execution fields)
 	config: Type.Optional(Type.Unsafe({
 		anyOf: [

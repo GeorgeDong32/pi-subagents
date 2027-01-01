@@ -53,7 +53,7 @@ describe("supervisor asks in blocking workflows", { skip: !available }, () => {
 					...(mode === "explicit-async-child"
 						? { workflowScript: `return await runs.run("asker", { agent: "worker", task: "Ask before deciding", acceptance: false, output: false, async: true });` }
 						: { workflow: "parallel", args: { tasks: [{ agent: "worker", task: "Ask before choosing approach A" }, { agent: "worker", task: "Ask before choosing approach B" }] } }),
-					async: mode === "async", timeoutMs: 15_000, acceptance: false, output: false, mission: false,
+					async: mode === "async", timeoutMs: 15_000, acceptance: false, output: false,
 				}, controller.signal, undefined, ctx);
 				if (mode === "cancel") {
 					const deadline = Date.now() + 10_000;

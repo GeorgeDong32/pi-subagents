@@ -98,14 +98,13 @@ describe("subagent extension child mode", () => {
 				row("subagent_reply", { replyTo: "q-12345678-9", message: "yes" }),
 				row("subagent_agents", { agent: "reviewer" }),
 				row("subagent_schedule", { op: "create", name: "nightly", every: "day" }),
-				row("subagent_mission", { op: "create", mission: { title: "Auth refresh" } }),
 				row("subagent_spawn_budget", { additional: 2 }),
 				row("subagent_dismiss", { ids: ["a1b2c3d4e5"] }),
 			];
 			const expected = [
 				"subagent_workflow (reply block) [async]", "subagent_workflow ./ci/sweep.js", "subagent_workflow review", "subagent_workflow (script)", "subagent probe", "subagent parallel ×2 [async]",
 				"subagent_steer a1b2c3d4", "subagent_status a1b2c3d4 transcript", "subagent_status", "subagent_stop interrupt a1b2c3d4, f0e1d2c3", "subagent_wait all", "subagent_reply q-123456",
-				"subagent_agents reviewer", "subagent_schedule create nightly", "subagent_mission create Auth refresh", "subagent_spawn_budget +2", "subagent_dismiss a1b2c3d4",
+				"subagent_agents reviewer", "subagent_schedule create nightly", "subagent_spawn_budget +2", "subagent_dismiss a1b2c3d4",
 			];
 			if (JSON.stringify(rows) !== JSON.stringify(expected)) throw new Error("expected " + JSON.stringify(expected) + ", got " + JSON.stringify(rows));
 		`;
@@ -1536,7 +1535,6 @@ describe("subagent extension child mode", () => {
 			"subagent-completion-unhandled",
 			"subagent-incremental-child-notify",
 			"subagent-notify",
-			"subagent-slash-result",
 			"subagent-slash-text-result",
 			"subagent-supervisor-blocked",
 			"subagent-supervisor-unanswered",

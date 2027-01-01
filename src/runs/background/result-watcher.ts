@@ -23,8 +23,7 @@ import { projectNestedRegistryForRoot, sanitizeSummary } from "../shared/nested-
 import { resolveWatchPath } from "../../shared/utils.ts";
 import { FileLeaseBusyError } from "../../shared/file-lease.ts";
 import { recordWaitCompletion } from "./wait-completions.ts";
-import { syncMissionFromAsyncCompletion } from "../../missions/lifecycle.ts";
-import { acknowledgeMissionObserverSnapshot, missionObserverIndexPath, missionObserverResultCandidateFiles, promotePendingResultFile, readResultPayload, resultCandidateFilesForSession, resultPayloadPathForIndexedRun, resultPayloadPathForMissionObserverRun, resultPayloadPathForSessionRun, resultSnapshotPresent, resultSnapshotReplaced, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writeResultIndexForData, type ResultSnapshot } from "./result-files.ts";
+import { promotePendingResultFile, readResultPayload, resultCandidateFilesForSession, resultPayloadPathForIndexedRun, resultPayloadPathForSessionRun, resultSnapshotPresent, resultSnapshotReplaced, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writeResultIndexForData, type ResultSnapshot } from "./result-files.ts";
 import type { CompletionNotifier, CompletionNotification } from "./notify.ts";
 import type { ResultDeliveryOwnership } from "./result-delivery-ownership.ts";
 import { reportSessionWarning } from "../../shared/session-warnings.ts";
@@ -246,11 +245,7 @@ export function createResultWatcher(
 	// While deliverPendingResults runs, completions skip the batch delay.
 	let deliveringPending = 0;
 	const identityCache = new Map<string, { signature: string; identity: ResultFileIdentity }>();
-	// Result file -> last logged mission-sync error. A failed sync is retried
-	// every pass, so the same error is logged once per result file.
-	const reportedMissionSyncFailures = new Map<string, string>();
-	// reportedMissionSyncFailures decides when to report; each report gets its own key so the session warning dedupe never hides it.
-	let missionSyncReports = 0;
+
 	let deliveryActive = true;
 	let deliveryEpoch = 0;
 	let resultScanTimer: ReturnType<typeof setInterval> | null = null;
@@ -293,8 +288,6 @@ export function createResultWatcher(
 			const sessionResult = resultPayloadPathForSessionRun(resultsDir, sessionId, runId);
 			if (sessionResult) return sessionResult;
 		}
-		const observerResult = resultPayloadPathForMissionObserverRun(resultsDir, runId);
-		if (observerResult) return observerResult;
 		if (observed?.has(runId)) {
 			const indexedResult = resultPayloadPathForIndexedRun(resultsDir, runId);
 			if (indexedResult) return indexedResult;
@@ -354,9 +347,6 @@ export function createResultWatcher(
 		// files keep their existing diagnostics and compatibility behavior.
 		if (!identity.sessionId) return true;
 		if (ownsResult(identity.sessionId, deliveryOwnerId(identity.sessionId, identity.completionOwnerId, identity.completionOwnerProcess, identity.parentWorkflowRunId))) return true;
-		// Acknowledgment removes the observer index; gating on the mission binding instead
-		// re-ran mission sync for an unowned result on every scan.
-		if (identity.runId && fsApi.existsSync(missionObserverIndexPath(resultsDir, identity.runId))) return true;
 		if (identity.runId && (observed ?? observedRunIds()).has(identity.runId)) return true;
 		return Boolean(deps.observeCompletion && !deps.observedCompletionRunIds);
 	};
@@ -442,29 +432,10 @@ export function createResultWatcher(
 			};
 			let observerSucceeded = true;
 			try {
-				syncMissionFromAsyncCompletion({ ...data, runId });
-				reportedMissionSyncFailures.delete(file);
-			} catch (error) {
-				observerSucceeded = false;
-				const message = error instanceof Error ? error.message : String(error);
-				if (reportedMissionSyncFailures.get(file) !== message) {
-					reportedMissionSyncFailures.set(file, message);
-					reportResultWatcherWarning(state, `Mission completion sync failed for '${resultPath}'`, error, `result-mission-sync-failed:${++missionSyncReports}`);
-				}
-			}
-			try {
 				deps.observeCompletion?.({ ...data, runId });
 			} catch (error) {
 				observerSucceeded = false;
 				reportResultWatcherWarning(state, `Completion observer failed for '${resultPath}'`, error);
-			}
-			if (observerSucceeded) {
-				try {
-					if (acknowledgeMissionObserverSnapshot(publicResultPath(file), read, CLEANUP_LEASE_WAIT_MS) === "replaced") rereadReplacedPayload = true;
-				} catch (error) {
-					observerSucceeded = false;
-					if (!(error instanceof FileLeaseBusyError)) reportResultWatcherWarning(state, `Failed to acknowledge the mission observer for '${resultPath}'; will retry`, error);
-				}
 			}
 			const epoch = deliveryEpoch;
 			if (!ownsCompletion(sessionId, completionOwnerId, epoch)) return;
@@ -727,7 +698,6 @@ export function createResultWatcher(
 	const indexedResultCandidates = (observed: ReadonlySet<string>): string[] => {
 		const files = sessionResultCandidates();
 		for (const runId of state.asyncJobs.keys()) files.add(`${runId}.json`);
-		for (const file of missionObserverResultCandidateFiles(resultsDir)) files.add(file);
 		for (const runId of observed) files.add(`${runId}.json`);
 		return [...files];
 	};

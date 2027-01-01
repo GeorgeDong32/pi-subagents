@@ -32,7 +32,7 @@ describe("resuming a stopped workflow by id", { skip: !available || !createSubag
 		let calls = 0;
 		const call = (params: Record<string, unknown>, sessionId: string) => executor.executePublic(`resume-test-${++calls}-${Date.now()}`, params, new AbortController().signal, undefined, ctxFor(sessionId));
 		const launch = async (params: Record<string, unknown>, sessionId: string) => {
-			const started = await call({ async: true, mission: false, ...params }, sessionId);
+			const started = await call({ async: true, ...params }, sessionId);
 			assert.equal(started.isError, undefined, text(started));
 			return started.details.asyncId!;
 		};
@@ -149,7 +149,7 @@ describe("resuming a stopped workflow by id", { skip: !available || !createSubag
 		syncBuiltinESMExports();
 		let failed: Awaited<ReturnType<typeof call>>;
 		try {
-			failed = await call({ async: true, mission: false, workflowScript: script, reuseFrom: sourceId }, sessionId);
+			failed = await call({ async: true, workflowScript: script, reuseFrom: sourceId }, sessionId);
 		} finally {
 			t.mock.restoreAll();
 			syncBuiltinESMExports();

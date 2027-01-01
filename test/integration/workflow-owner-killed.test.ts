@@ -57,7 +57,7 @@ function startKilledWorkflow(nonce: string, sessionId: string) {
 	const hostOutput = path.join(tempDir, `${nonce}-host.json`);
 	// The host inherits the test env: the same temp root and DIRS, the mock queue, and
 	// PI_SUBAGENTS_TEST_PARENT_PID naming this test process, so its detached runner exits with the test.
-	const host: ChildProcess = spawn(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(path.join(repo, "test/support/register-loader.mjs")).href, path.join(repo, "test/support/killable-workflow-host.mjs"), tempDir, sessionId, JSON.stringify({ workflowScript: script, args, async: true, mission: false }), hostOutput], { cwd: repo, env: process.env, stdio: ["ignore", "ignore", "pipe"] });
+	const host: ChildProcess = spawn(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(path.join(repo, "test/support/register-loader.mjs")).href, path.join(repo, "test/support/killable-workflow-host.mjs"), tempDir, sessionId, JSON.stringify({ workflowScript: script, args, async: true }), hostOutput], { cwd: repo, env: process.env, stdio: ["ignore", "ignore", "pipe"] });
 	let hostStderr = "";
 	host.stderr?.on("data", (chunk) => { hostStderr += String(chunk); });
 	const hostExited = once(host, "exit");
@@ -148,7 +148,7 @@ describe("a workflow whose Pi process is killed", { skip: process.platform === "
 			const ctx = makeMinimalCtx(tempDir);
 			ctx.sessionManager.getSessionId = () => `session-relaunch-${nonce}`;
 			mockPi.onCall({ matchArgIncludes: `Stage three ${nonce}`, output: "stage three done" });
-			const relaunch = await executor.execute(`${nonce}-relaunch`, { workflowScript: run.script, args: run.args, async: true, mission: false, reuseFrom: killedId }, new AbortController().signal, undefined, ctx);
+			const relaunch = await executor.execute(`${nonce}-relaunch`, { workflowScript: run.script, args: run.args, async: true, reuseFrom: killedId }, new AbortController().signal, undefined, ctx);
 			assert.notEqual(relaunch.isError, true, relaunch.content[0]?.text);
 			const relaunchId = relaunch.details.asyncId!;
 			const killed = readJson<AsyncStatus>(path.join(ASYNC_DIR, killedId, "status.json"));

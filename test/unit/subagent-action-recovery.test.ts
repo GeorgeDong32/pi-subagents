@@ -76,10 +76,10 @@ describe("subagent action recovery", () => {
 		assert.equal(result.content[0]?.text, unknownSubagentActionMessage("schedule.lsit"));
 	});
 
-	it("lists and suggests mission decision resolution", () => {
-		const message = unknownSubagentActionMessage("mission.resolve-decison");
+	it("lists and suggests watchdog actions", () => {
+		const message = unknownSubagentActionMessage("watchdog.checkk");
 
-		assert.match(message, /Did you mean mission\.resolve-decision\?/);
-		assert.match(message, /Valid: .*mission\.resolve-decision/);
+		assert.match(message, /Did you mean watchdog\.check\?/);
+		assert.match(message, /Valid: .*watchdog\.check/);
 	});
 });

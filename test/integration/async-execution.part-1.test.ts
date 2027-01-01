@@ -138,7 +138,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 			{
 				workflowScript: `const scan = await runs.run("scan", { agent: "worker", task: "Scan" }); return await runs.run("review", { agent: "worker", task: "Review " + scan.output });`,
 				async: true,
-				mission: false,
+				,
 			},
 			new AbortController().signal,
 			undefined,
@@ -201,7 +201,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 			{
 				workflowScript: `return await runs.run("retained", { resume: ${JSON.stringify(sourceRunId)}, task: "Continue retained child" });`,
 				async: true,
-				mission: false,
+				,
 			},
 			new AbortController().signal,
 			undefined,
@@ -261,7 +261,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 
 		const launch = await executor.execute(
 			"workflow-failed-identity-persist",
-			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Continue after persistence failure" });`, async: true, mission: false },
+			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Continue after persistence failure" });`, async: true },
 			new AbortController().signal,
 			undefined,
 			context,
@@ -301,7 +301,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 
 		const launch = await executor.execute(
 			"workflow-throwing-root-start-subscriber",
-			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Continue workflow" });`, async: true, mission: false },
+			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Continue workflow" });`, async: true },
 			new AbortController().signal,
 			undefined,
 			context,
@@ -329,7 +329,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 
 		const launch = await executor.execute(
 			"workflow-throwing-child-status-subscriber",
-			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Ignore observer failure" });`, async: true, mission: false },
+			{ workflowScript: `return await runs.run("child", { agent: "worker", task: "Ignore observer failure" });`, async: true },
 			new AbortController().signal,
 			undefined,
 			context,
@@ -1191,7 +1191,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 			assert.equal(background.isError, undefined, background.content[0]?.text);
 			await readAsyncPayload(background.details.asyncId!);
 			mockPi.onCall({ output: "workflow child done" });
-			const workflow = await executor.execute("untrusted-workflow", { workflowScript: `return await runs.run("child", { agent: "trust-probe", task: "Inspect" });`, async: false, mission: false }, new AbortController().signal, undefined, ctx);
+			const workflow = await executor.execute("untrusted-workflow", { workflowScript: `return await runs.run("child", { agent: "trust-probe", task: "Inspect" });`, async: false }, new AbortController().signal, undefined, ctx);
 			assert.equal(workflow.isError, undefined, workflow.content[0]?.text);
 			const models = callFiles().filter((name) => !before.has(name))
 				.map((name) => JSON.parse(fs.readFileSync(path.join(mockPi.dir, name), "utf-8")).launch.model);

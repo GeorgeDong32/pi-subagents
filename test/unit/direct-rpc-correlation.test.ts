@@ -147,7 +147,7 @@ describe("direct RPC correlation", () => {
 		const parentToolCallId = `workflow-${randomUUID()}`;
 		const launched = await runtime.executor.execute(parentToolCallId, {
 			workflowScript: 'return await runs.run("child", { agent: "worker", task: "Do work", async: true, context: "fresh", acceptance: false });',
-			async: true, mission: false,
+			async: true,
 		}, new AbortController().signal, undefined, runtime.ctx);
 		assert.equal(launched.isError, undefined);
 		const parentId = launched.details.asyncId;

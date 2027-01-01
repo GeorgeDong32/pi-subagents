@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import { encodeIndexSegment, MAX_INDEX_SEGMENT_BYTES } from "../../src/runs/background/index-segment.ts";
 import { FileLeaseBusyError } from "../../src/shared/file-lease.ts";
-import { acknowledgeMissionObserverSnapshot, cleanupResultIndexes, removeResultIndex, resultCandidateFilesForSession, resultFilesForSession, resultFilesForToolCall, resultPayloadPathForIndexedRun, resultPayloadPathForMissionObserverRun, resultPayloadPathForSessionRun, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile, writeResultIndexForData } from "../../src/runs/background/result-files.ts";
+import { cleanupResultIndexes, removeResultIndex, resultCandidateFilesForSession, resultFilesForSession, resultFilesForToolCall, resultPayloadPathForIndexedRun, resultPayloadPathForSessionRun, retireResultSnapshot, withResultRunLease, writeAsyncResultFile, writePendingAsyncResultFile, writeResultIndexForData } from "../../src/runs/background/result-files.ts";
 
 const JSON_EXTENSION = ".json";
 const MAX_JSON_FILE_STEM_BYTES = MAX_INDEX_SEGMENT_BYTES - Buffer.byteLength(JSON_EXTENSION, "utf-8");
@@ -172,22 +172,6 @@ describe("result file indexes", () => {
 			assert.equal(resultPayloadPathForIndexedRun(resultsDir, "blocked"), undefined);
 			assert.deepEqual(resultCandidateFilesForSession(resultsDir, "session-a"), ["blocked.json"]);
 		} finally {
-			fs.rmSync(resultsDir, { recursive: true, force: true });
-		}
-	});
-
-	it("treats a missing mission observer index directory as absent without logging", () => {
-		const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-result-files-observer-enotdir-"));
-		const originalError = console.error;
-		const errors: unknown[][] = [];
-		try {
-			fs.writeFileSync(path.join(resultsDir, "result-index"), "not a directory", "utf-8");
-			console.error = (...args: unknown[]) => { errors.push(args); };
-
-			assert.equal(resultPayloadPathForMissionObserverRun(resultsDir, "mission-run"), undefined);
-			assert.deepEqual(errors, []);
-		} finally {
-			console.error = originalError;
 			fs.rmSync(resultsDir, { recursive: true, force: true });
 		}
 	});
@@ -604,7 +588,6 @@ describe("a run's paused result replaced by its final result", () => {
 		assert.equal(JSON.parse(fs.readFileSync(publicPath, "utf-8")).toolCallId, "call-a");
 		assert.equal(resultPayloadPathForSessionRun(dir, sessionId, runId), publicPath);
 		assert.equal(resultPayloadPathForIndexedRun(dir, runId), publicPath);
-		assert.equal(resultPayloadPathForMissionObserverRun(dir, runId), publicPath);
 		assert.deepEqual(resultFilesForToolCall(dir, "call-a"), [path.basename(publicPath)]);
 	};
 	const indexAndPendingFiles = (dir: string): string[] => ["result-index", "result-pending"]
@@ -660,27 +643,6 @@ describe("a run's paused result replaced by its final result", () => {
 		} finally {
 			t.mock.restoreAll();
 			syncBuiltinESMExports();
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	it("keeps the final result's mission observer index when the paused result's observer acknowledges", () => {
-		const { dir, publicPath } = fixture();
-		try {
-			publishPaused(publicPath);
-			resultPayloadPathForIndexedRun(dir, runId);
-			const read = readPublic(publicPath);
-			publishFinal(publicPath);
-
-			assert.equal(acknowledgeMissionObserverSnapshot(publicPath, read), "replaced");
-			assertFinalIndexed(dir, publicPath);
-
-			assert.equal(acknowledgeMissionObserverSnapshot(publicPath, readPublic(publicPath, "call-a")), "acknowledged");
-			assert.equal(resultPayloadPathForMissionObserverRun(dir, runId), undefined);
-			assert.equal(resultPayloadPathForSessionRun(dir, sessionId, runId), publicPath);
-			assert.equal(resultPayloadPathForIndexedRun(dir, runId), publicPath);
-			assert.deepEqual(resultFilesForToolCall(dir, "call-a"), [path.basename(publicPath)]);
-		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -744,13 +706,11 @@ describe("a run's paused result replaced by its final result", () => {
 				syncBuiltinESMExports();
 				const read = { runId, sessionId, toolCallId: "call-a", stalePublic, snapshot: fs.readFileSync(pendingPath(dir, sessionId, runId), "utf-8") };
 				if (!laterPublished) {
-					assert.equal(acknowledgeMissionObserverSnapshot(publicPath, read), "acknowledged");
 					assert.equal(retireResultSnapshot(publicPath, read), "retired");
 					assert.deepEqual([fs.existsSync(publicPath), ...indexAndPendingFiles(dir)], [false]);
 					continue;
 				}
 				withResultRunLease(dir, runId, () => { writeAsyncResultFile(publicPath, { ...final(dir), summary: "Completed after resume." }); });
-				assert.equal(acknowledgeMissionObserverSnapshot(publicPath, read), "replaced");
 				assert.equal(retireResultSnapshot(publicPath, read), "replaced");
 				assert.equal(JSON.parse(fs.readFileSync(publicPath, "utf-8")).summary, "Completed after resume.");
 				assertFinalIndexed(dir, publicPath);
@@ -770,16 +730,12 @@ describe("a run's paused result replaced by its final result", () => {
 			const read = readPublic(publicPath);
 			withResultRunLease(dir, runId, () => {
 				assert.throws(() => retireResultSnapshot(publicPath, read), /Timed out waiting/);
-				assert.throws(() => acknowledgeMissionObserverSnapshot(publicPath, read), /Timed out waiting/);
 				assert.throws(() => retireResultSnapshot(publicPath, read, publicPath, 0), FileLeaseBusyError);
-				assert.throws(() => acknowledgeMissionObserverSnapshot(publicPath, read, 0), FileLeaseBusyError);
 				assert.equal(resultPayloadPathForSessionRun(dir, sessionId, runId), publicPath);
 				assert.equal(resultPayloadPathForIndexedRun(dir, runId), publicPath);
-				assert.equal(resultPayloadPathForMissionObserverRun(dir, runId), publicPath);
 				assert.deepEqual(resultFilesForSession(dir, sessionId), [path.basename(publicPath)]);
 			});
 			assert.equal(fs.readFileSync(publicPath, "utf-8"), read.snapshot);
-			assert.equal(resultPayloadPathForMissionObserverRun(dir, runId), publicPath);
 			assert.equal(retireResultSnapshot(publicPath, read), "retired");
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });

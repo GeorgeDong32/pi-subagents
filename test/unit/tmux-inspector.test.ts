@@ -43,8 +43,8 @@ function ctx(asyncDir: string, env: NodeJS.ProcessEnv = {}, index?: number): Ins
 	};
 }
 
-function launch(mission?: { id: string; path: string }): InspectorLaunch {
-	return { executable: "node", argv: ["x"], displayCommand: "node x", allowSteer: true, allowStop: true, sessionRoots: [], ...(mission ? { mission } : {}) };
+function launch(): InspectorLaunch {
+	return { executable: "node", argv: ["x"], displayCommand: "node x", allowSteer: true, allowStop: true, sessionRoots: [] };
 }
 
 /** Scripted tmux client: maps first argument word to a queued response. "!CODE|message" entries resolve to error results. */
@@ -94,7 +94,7 @@ describe("tmux inspector open", () => {
 			"set-option": [""],
 		}, commands);
 		const plugin = createTmuxInspectorPlugin({ platform: "darwin", client });
-		const response = await plugin.open(ctx(root, { TMUX: "1" }), launch({ id: "m-1", path: "/tmp/m-1.json" }), {});
+		const response = await plugin.open(ctx(root, { TMUX: "1" }), launch(), {});
 		assert.ok(!response.isError, String(response.content[0].text));
 		assert.match(String(response.content[0].text), /%6/);
 		assert.ok(commands.some((command) => command.includes("split-window -h -P -F #{pane_id} -c /tmp node x")));
@@ -105,8 +105,6 @@ describe("tmux inspector open", () => {
 		assert.equal(binding?.command, "node x");
 		assert.equal(binding?.tmuxVersion, "tmux 3.7c");
 		assert.equal(binding?.serverPid, "69556");
-		assert.equal(binding?.missionId, "m-1");
-		assert.equal(binding?.missionPath, "/tmp/m-1.json");
 		assert.ok(commands.some((command) => command.includes("set-option -p -t %6 @pi-subagents-inspector pi-subagents:run-1:-")));
 	});
 

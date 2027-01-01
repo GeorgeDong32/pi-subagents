@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 
-const script = String.raw`
+	const script = String.raw`
 	const handlers = new Map();
 	const errors = [];
 	const sent = [];
@@ -13,12 +13,10 @@ const script = String.raw`
 	const os = await import("node:os");
 	const path = await import("node:path");
 	const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-end-goal-"));
-	const hasOwner = process.env.PI_SUBAGENTS_TEST_NO_OWNER !== "1";
 	console.error = (...args) => errors.push(args.map((value) => value instanceof Error ? value.message : String(value)).join(" "));
 	const { default: registerSubagentExtension } = await import("./src/extension/index.ts");
 	const { createEventBus } = await import("@earendil-works/pi-coding-agent");
 	const { registerBackgroundWorkProvider } = await import("./src/api/background-work.ts");
-	const { createMission, resolveMissionStoreLocation } = await import("./src/missions/store.ts");
 	const events = createEventBus();
 	const pi = new Proxy({
 		events,
@@ -38,11 +36,7 @@ const script = String.raw`
 		modelRegistry: { getAvailable() { return []; } },
 	};
 	registerSubagentExtension(pi);
-	if (hasOwner) for (const handler of handlers.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
-	const mission = hasOwner ? createMission(resolveMissionStoreLocation({ projectRoot }), {
-		title: "Continue after drain", objective: "Deliver the goal reminder", goal: true,
-		budget: { tokens: 100 }, status: "active", ownerSessionId: "agent-end-drain-session",
-	}) : null;
+	for (const handler of handlers.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
 	const providerError = new Error("synthetic drain failure");
 	const dispose = registerBackgroundWorkProvider({
 		name: "agent-end-drain-test",
@@ -75,7 +69,7 @@ const script = String.raw`
 	dispose();
 	for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "quit" }, ctx);
 	fs.rmSync(projectRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-	process.stdout.write(JSON.stringify({ rejected, preservedCause, errors, sent, sentByAgentEnd, missionId: mission?.id }));
+	process.stdout.write(JSON.stringify({ rejected, preservedCause, errors, sent, sentByAgentEnd }));
 `;
 
 function runScript(root: string, env: Record<string, string | undefined>) {
@@ -97,42 +91,12 @@ function runScript(root: string, env: Record<string, string | undefined>) {
 		rejected: string | null;
 		preservedCause: boolean;
 		errors: string[];
-		missionId: string;
 		sentByAgentEnd: number;
 		sent: Array<{ message: { customType: string; content: string; details: { source?: string } }; options: { triggerTurn: boolean } }>;
 	};
 }
 
 describe("headless agent_end auto-drain", () => {
-	for (const scenario of [
-		{ name: "delivers goal notices while preserving a failed drain", failedDrain: true, hasOwner: true },
-		{ name: "delivers goal notices after a successful drain", failedDrain: false, hasOwner: true },
-		{ name: "preserves the drain rejection when no session owns goal notices", failedDrain: false, hasOwner: false },
-	]) {
-		it(scenario.name, () => {
-			const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-end-fixture-"));
-			try {
-				const payload = runScript(root, {
-					PI_SUBAGENTS_TEST_DRAIN_FAILURE: scenario.failedDrain ? "1" : "0",
-					PI_SUBAGENTS_TEST_NO_OWNER: scenario.hasOwner ? "0" : "1",
-				});
-				assert.equal(payload.rejected, !scenario.hasOwner
-					? "Cannot auto-drain background work without an active session identity."
-					: scenario.failedDrain ? "Background-work provider 'agent-end-drain-test' listActiveWork failed: synthetic drain failure" : null);
-				assert.equal(payload.preservedCause, scenario.failedDrain);
-				assert.deepEqual(payload.errors, []);
-				const notices = payload.sent.filter(({ message }) => message.details?.source === "goal");
-				assert.equal(notices.length, scenario.hasOwner ? 1 : 0);
-				if (!scenario.hasOwner) return;
-				assert.match(notices[0]!.message.content, /Next ready action: Continue objective: Deliver the goal reminder/);
-				assert.ok(notices[0]!.message.content.includes(payload.missionId));
-				assert.deepEqual(notices[0]!.options, { triggerTurn: false });
-			} finally {
-				fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-			}
-		});
-	}
-
 	it("sends a finished run's completion before the turn settles, so disposal right after cannot lose it", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-end-fixture-"));
 		try {

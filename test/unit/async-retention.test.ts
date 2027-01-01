@@ -4,8 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
-import { writeMissionAsyncBinding } from "../../src/missions/lifecycle.ts";
-import { createMission, missionRecordPath, resolveMissionStoreLocation, updateMission } from "../../src/missions/store.ts";
 import { ASYNC_RETENTION_BATCH_SIZE, cleanupAsyncRetention, RESUMABLE_RETENTION_DAYS } from "../../src/runs/background/async-retention.ts";
 import { recoveryDescriptorPath } from "../../src/runs/shared/run-launch-folder.ts";
 import { recordWorkflowRevival } from "../../src/workflows/workflow-revival.ts";
@@ -167,7 +165,7 @@ describe("async retention cleanup", () => {
 		}
 	});
 
-	it("fails closed for live, recent, resumable, wait, mission, workflow, handoff, and runtime references", async () => {
+	it("fails closed for live, recent, resumable, wait, workflow, handoff, and runtime references", async () => {
 		const roots = makeRoots();
 		try {
 			writeOldRun(roots.asyncDirRoot, "active", { state: "running" });
@@ -196,8 +194,6 @@ describe("async retention cleanup", () => {
 			fs.writeFileSync(nonFiniteStatus, '{"runId":"non-finite-ended-at","state":"complete","mode":"single","startedAt":1,"endedAt":1e309,"steps":[{"agent":"worker","status":"complete"}]}');
 			fs.utimesSync(nonFiniteStatus, OLD / 1000, OLD / 1000);
 			fs.utimesSync(nonFinite, OLD / 1000, OLD / 1000);
-			const mission = writeOldRun(roots.asyncDirRoot, "mission");
-			fs.writeFileSync(path.join(mission, "mission.json"), "{}");
 			writeOldRun(roots.asyncDirRoot, "workflow", { parentWorkflowRunId: "paused", workflowKey: "review" });
 			const revived = writeOldRun(roots.asyncDirRoot, "revived-workflow-child");
 			fs.writeFileSync(path.join(revived, "workflow-revival-origin.json"), "{}");
@@ -209,7 +205,7 @@ describe("async retention cleanup", () => {
 
 			const result = await cleanupAsyncRetention({ ...cleanupOptions(roots), protectedRunIds: ["runtime"] });
 
-			for (const runId of ["active", "paused", "recent", "resumable", "status-session", "step-session", "uninspectable-session", "malformed-ended-at", "malformed-last-update", "missing-mode", "non-finite-ended-at", "mission", "workflow", "revived-workflow-child", "nested", "handoff", "waited", "runtime"]) {
+			for (const runId of ["active", "paused", "recent", "resumable", "status-session", "step-session", "uninspectable-session", "malformed-ended-at", "malformed-last-update", "missing-mode", "non-finite-ended-at", "workflow", "revived-workflow-child", "nested", "handoff", "waited", "runtime"]) {
 				assert.equal(fs.existsSync(path.join(roots.asyncDirRoot, runId)), true, runId);
 			}
 			assert.equal(result.deletedRuns, 0);
@@ -219,7 +215,6 @@ describe("async retention cleanup", () => {
 			assert.equal(result.skipped.resumable, 4);
 			assert.equal(result.skipped["invalid-status"], 1);
 			assert.equal(result.skipped["unknown-age"], 3);
-			assert.equal(result.skipped["mission-reference"], 1);
 			assert.equal(result.skipped["workflow-reference"], 2);
 			assert.equal(result.skipped["nested-reference"], 1);
 			assert.equal(result.skipped["handoff-reference"], 1);
@@ -261,54 +256,6 @@ describe("async retention cleanup", () => {
 			assert.equal(result.skipped["wait-reference"], 1);
 			assert.equal(result.deletedRuns, 1);
 			assert.equal(result.deletedResults, 1);
-		} finally {
-			fs.rmSync(roots.root, { recursive: true, force: true });
-		}
-	});
-
-	it("reclaims runs bound to terminal or pruned missions and keeps pending syncs and unreadable records", async () => {
-		const roots = makeRoots();
-		try {
-			const projectRoot = path.join(roots.root, "project");
-			const agentDir = path.join(roots.root, "agent");
-			const location = resolveMissionStoreLocation({ projectRoot, agentDir });
-			const bindMission = (runDir: string, missionId: string): void => {
-				writeMissionAsyncBinding(runDir, { missionId, location, autoCreated: true });
-				fs.utimesSync(runDir, OLD / 1000, OLD / 1000);
-			};
-
-			const terminalMission = createMission(location, { title: "Closed mission", objective: "Deliver and close" });
-			updateMission(location, terminalMission.id, { status: "completed" });
-			const terminalRun = writeOldRun(roots.asyncDirRoot, "terminal-mission-run");
-			bindMission(terminalRun, terminalMission.id);
-			const pendingRun = writeOldRun(roots.asyncDirRoot, "pending-sync-run");
-			bindMission(pendingRun, terminalMission.id);
-			const observerDir = path.join(roots.resultsDir, "result-index", "observers", "mission");
-			fs.mkdirSync(observerDir, { recursive: true });
-			fs.writeFileSync(path.join(observerDir, "pending-sync-run.json"), "{}");
-
-			const activeMission = createMission(location, { title: "Open mission", objective: "Still running" });
-			updateMission(location, activeMission.id, { status: "active" });
-			const activeRun = writeOldRun(roots.asyncDirRoot, "active-mission-run");
-			bindMission(activeRun, activeMission.id);
-
-			const prunedRun = writeOldRun(roots.asyncDirRoot, "pruned-mission-run");
-			bindMission(prunedRun, "mission-record-pruned-by-retention");
-
-			const corruptMission = createMission(location, { title: "Corrupt record", objective: "Unreadable on disk" });
-			fs.writeFileSync(missionRecordPath(location, corruptMission.id), "{ corrupt record");
-			const corruptRun = writeOldRun(roots.asyncDirRoot, "corrupt-record-run");
-			bindMission(corruptRun, corruptMission.id);
-
-			const result = await cleanupAsyncRetention(cleanupOptions(roots));
-
-			assert.equal(fs.existsSync(terminalRun), false);
-			assert.equal(fs.existsSync(prunedRun), false);
-			assert.equal(fs.existsSync(activeRun), true);
-			assert.equal(fs.existsSync(pendingRun), true);
-			assert.equal(fs.existsSync(corruptRun), true);
-			assert.equal(result.deletedRuns, 2);
-			assert.equal(result.skipped["mission-reference"], 3);
 		} finally {
 			fs.rmSync(roots.root, { recursive: true, force: true });
 		}
@@ -691,10 +638,6 @@ describe("async retention cleanup", () => {
 			const sessionFile = path.join(roots.root, "result-session.jsonl");
 			fs.writeFileSync(sessionFile, "{}\n");
 			writeOldResult(roots.resultsDir, "resumable-result", { sessionFile });
-			writeOldResult(roots.resultsDir, "mission-result");
-			const observerDir = path.join(roots.resultsDir, "result-index", "observers", "mission");
-			fs.mkdirSync(observerDir, { recursive: true });
-			fs.writeFileSync(path.join(observerDir, "mission-result.json"), "{}");
 			const recentResult = writeOldResult(roots.resultsDir, "recent-result", { endedAt: NOW - DAY_MS });
 			fs.utimesSync(recentResult, (NOW - DAY_MS) / 1000, (NOW - DAY_MS) / 1000);
 			const malformedAgeResult = path.join(roots.resultsDir, "malformed-age-result.json");
@@ -721,7 +664,7 @@ describe("async retention cleanup", () => {
 
 			const result = await cleanupAsyncRetention({ ...cleanupOptions(roots), protectedRunIds: ["runtime-result"] });
 
-			for (const runId of ["waited-result", "workflow-result", "resumable-result", "mission-result", "recent-result", "malformed-age-result", "non-finite-age-result", "non-finite-timestamp-result", "uninspectable-session-result", "runtime-result"]) {
+			for (const runId of ["waited-result", "workflow-result", "resumable-result", "recent-result", "malformed-age-result", "non-finite-age-result", "non-finite-timestamp-result", "uninspectable-session-result", "runtime-result"]) {
 				assert.equal(fs.existsSync(path.join(roots.resultsDir, `${runId}.json`)), true, runId);
 			}
 			assert.equal(fs.existsSync(replayPath), true);
@@ -731,7 +674,6 @@ describe("async retention cleanup", () => {
 			assert.equal(result.skipped["workflow-reference"], 1);
 			assert.equal(result.skipped["replay-reference"], 1);
 			assert.equal(result.skipped.resumable, 2);
-			assert.equal(result.skipped["mission-reference"], 1);
 			assert.equal(result.skipped.recent, 2);
 			assert.equal(result.skipped["unknown-age"], 3);
 			assert.equal(result.skipped["runtime-reference"], 1);

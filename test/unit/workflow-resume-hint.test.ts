@@ -161,7 +161,6 @@ async function runMissingReceiptResume(input: {
 		`resume-hint-request-${Date.now()}-${Math.random().toString(16).slice(2)}`,
 		{
 			async: false,
-			mission: false,
 			workflowScript: `return runs.run("follow-up", { resume: { workflowRunId: ${JSON.stringify(input.parentRunId)}, key: ${JSON.stringify(key)}, latest: true }, task: "Continue" });`,
 		},
 		new AbortController().signal,

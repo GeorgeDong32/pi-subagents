@@ -38,7 +38,7 @@ const LAUNCH = strict({
 });
 
 /** Launch fields the model passes in `subagent.options`; `chain` only replaces workflow scripts. */
-const LAUNCH_OPTION_KEYS = ["acceptance", "agentContract", "agentScope", "artifacts", "baseRef", "chatProgress", "checkpointBeforeDeadlineMs", "control", "extensionBindings", "fast", "gate", "includeProgress", "lane", "machine", "maxOutput", "mission", "missionId", "outputMode", "outputSchema", "requireLauncher", "sessionDir", "share", "skill", "toolBudget", "toolTimeoutMs", "usageBudget"];
+const LAUNCH_OPTION_KEYS = ["acceptance", "agentContract", "agentScope", "artifacts", "baseRef", "chatProgress", "checkpointBeforeDeadlineMs", "control", "extensionBindings", "fast", "gate", "includeProgress", "lane", "machine", "maxOutput", "outputMode", "outputSchema", "requireLauncher", "sessionDir", "share", "skill", "toolBudget", "toolTimeoutMs", "usageBudget"];
 // `tasks` runs as the named workflow "parallel", which takes these two.
 const TASKS_OPTION_KEYS = ["globalConcurrencyLimit", "reuseFrom"];
 // A workflow's own deadline, its report file and the defaults its children start with.
@@ -72,7 +72,7 @@ function launchResult(result: AgentToolResult<Details>): Record<string, unknown>
 		text: result.content.map((part) => part.type === "text" ? part.text : "").join("\n"),
 	};
 }
-const RARE_TOOLS_HINT = ' Schedules, missions, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").';
+const RARE_TOOLS_HINT = ' Schedules, worktrees, agent files and the rest have tools of their own, such as subagent_schedule. If they are not in your tool list, find them with tool_search, by what you want to do (for example "schedule").';
 const WORKFLOW_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}]; for a workflow script use subagent_workflow.";
 const STRUCTURED_REFUSAL = "subagent: for several children at once pass tasks:[{agent, task}], or steps in order as options.chain.";
 
@@ -222,7 +222,7 @@ export function coreFronts(options: CoreToolOptions = {}): Front[] {
 		launchFront(options, scripts),
 		{
 			name: "subagent_agents",
-			description: "List the agents you can launch, or describe one. Schedules, missions, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search if not listed.",
+			description: "List the agents you can launch, or describe one. Schedules, worktree cleanup, agent files, lanes, watchdog, panes, spawn budgets, child commands and dismissing runs have tools of their own: find them with tool_search if not listed.",
 			parameters: strict({ agent: str(), search: str(), agentScope: Type.Optional(Type.String({ enum: ["user", "project", "both"] })), cwd: str() }),
 			exposure: "direct",
 			call: ({ agent, ...rest }) => defined({ action: agent === undefined ? "list" : "get", agent, ...rest }),

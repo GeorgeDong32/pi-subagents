@@ -126,15 +126,6 @@ describe("Herdr inspector", () => {
 		try {
 			const { asyncDir } = writeRun(root);
 			const sessionRoot = path.join(root, "sessions");
-			const missionDir = path.join(root, "other-project", ".pi/subagents", "missions");
-			fs.writeFileSync(path.join(asyncDir, "mission.json"), JSON.stringify({
-				schemaVersion: 1,
-				missionId: "mission-cross-project",
-				projectRoot: path.join(root, "other-project"),
-				missionDir,
-				globalIndexDir: path.join(root, "mission-index"),
-				writeGlobalIndex: false,
-			}), "utf-8");
 			const calls: string[][] = [];
 			const client: HerdrClient = {
 				run: async <T>(args: string[]) => {
@@ -173,8 +164,6 @@ describe("Herdr inspector", () => {
 			const binding = readHerdrInspectorBinding(asyncDir);
 			assert.equal(binding?.paneId, "w1:p9");
 			assert.equal(binding?.openedAt, "2026-01-01T00:00:00.000Z");
-			assert.equal(binding?.missionId, "mission-cross-project");
-			assert.equal(binding?.missionPath, path.join(missionDir, "mission-cross-project.json"));
 			assert.equal(binding?.lastFocusedAt, undefined);
 			const splitCall = calls.find((args) => args[0] === "pane" && args[1] === "split");
 			assert.deepEqual(splitCall?.slice(-1), ["--no-focus"]);
@@ -336,28 +325,11 @@ describe("Herdr inspector", () => {
 		}
 	});
 
-	it("renders mission context and reuses existing steer/stop control records", () => {
+	it("reuses existing steer/stop control records", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-herdr-controls-"));
 		try {
 			const { asyncDir, status } = writeRun(root);
-			const dashboard = formatInspectorDashboard({
-				status,
-				asyncDir,
-				mission: {
-					schemaVersion: 1,
-					id: "mission-1",
-					title: "Ship inspector",
-					goal: { status: "active" },
-					status: "active",
-					createdAt: "2026-01-01T00:00:00.000Z",
-					updatedAt: "2026-01-01T00:00:00.000Z",
-					runs: [],
-					decisions: [{ id: "decision-1", status: "open", title: "Choose UX", createdAt: "2026-01-01T00:00:00.000Z" }],
-					artifacts: [],
-				},
-			});
-			assert.match(dashboard, /Mission: Ship inspector \(active\)/);
-			assert.match(dashboard, /decision-1: Choose UX/);
+			const dashboard = formatInspectorDashboard({ status, asyncDir });
 			assert.match(dashboard, /closing it does not stop the run/i);
 
 			assert.match(submitInspectorControl({ asyncDir, runId: "run-123", refreshMs: 1_500 }, "steer keep going"), /Steering queued for run run-123\.\n\nMessage sent:\n```text\nkeep going\n```/);
@@ -379,7 +351,7 @@ describe("Herdr inspector", () => {
 			]);
 			assert.match(submitInspectorControl({ asyncDir, runId: "run-123", refreshMs: 1_500 }, "stop"), /Stop requested/);
 			assert.equal(consumeStopRequest(asyncDir), true);
-			assert.throws(() => submitInspectorControl({ asyncDir, runId: "run-123", refreshMs: 1_500 }, "reply decision-1 yes"), /parent Pi session/);
+			assert.throws(() => submitInspectorControl({ asyncDir, runId: "run-123", refreshMs: 1_500 }, "reply anything yes"), /parent Pi session/);
 			assert.throws(() => submitInspectorControl({ asyncDir, runId: "run-123", refreshMs: 1_500, allowSteer: false }, "steer bypass"), /Authority policy/);
 			assert.throws(() => submitInspectorControl({ asyncDir, runId: "run-123", refreshMs: 1_500, allowStop: false }, "stop"), /Authority policy/);
 		} finally {

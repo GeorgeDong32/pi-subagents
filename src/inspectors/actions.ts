@@ -2,9 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { readMissionBinding } from "../missions/lifecycle.ts";
-import { listMissions, missionRecordPath, resolveMissionStoreLocation } from "../missions/store.ts";
-import type { MissionStoreConfig } from "../missions/types.ts";
 import { resolveAuthorityDecision, type AuthorityPolicyConfig } from "../policy/authority.ts";
 import { DIRS, type Details, type SubagentState } from "../shared/types.ts";
 import { tryLease } from "../shared/file-lease.ts";
@@ -80,19 +77,7 @@ function resolveTarget(params: InspectorParams, deps: InspectorDispatcherDeps): 
 	if (params.index !== undefined) target.index = params.index;
 	return target;
 }
-function missionFor(target: InspectorTarget, deps: InspectorDispatcherDeps): { id: string; path: string } | undefined {
-	try {
-		const binding = readMissionBinding(target.asyncDir);
-		if (binding) return { id: binding.missionId, path: missionRecordPath(binding.location, binding.missionId) };
-		const location = resolveMissionStoreLocation(deps.missions ? { projectRoot: deps.cwd, config: deps.missions } : { projectRoot: deps.cwd });
-		const mission = listMissions(location).records.find((record) => record.runs.some((run) => run.runId === target.runId));
-		return mission ? { id: mission.id, path: missionRecordPath(location, mission.id) } : undefined;
-	} catch {
-		return undefined;
-	}
-}
 function launchFor(target: InspectorTarget, deps: InspectorDispatcherDeps): InspectorLaunch {
-	const mission = missionFor(target, deps);
 	const runnerPath = deps.runnerPath ?? fileURLToPath(new URL("../../inspector-runner.mjs", import.meta.url));
 	const job = deps.state?.asyncJobs.get(target.runId) ?? deps.state?.fleetJobs?.get(target.runId);
 	const sessionRoots = [...new Set([...(deps.sessionRoots ?? deps.state?.trustedSessionRoots ?? []), ...(job?.sessionRoot ? [job.sessionRoot] : [])])];
@@ -100,10 +85,8 @@ function launchFor(target: InspectorTarget, deps: InspectorDispatcherDeps): Insp
 	const allowStop = resolveAuthorityDecision({ action: "stopRun", policy: deps.authorityPolicy }) === "auto";
 	const argv = [runnerPath, "--async-dir", target.asyncDir, "--run-id", target.runId, "--allow-steer", String(allowSteer), "--allow-stop", String(allowStop), "--session-roots", encodeSessionRoots(sessionRoots)];
 	if (target.index !== undefined) argv.push("--index", String(target.index));
-	if (mission) argv.push("--mission-path", mission.path);
 	const executable = resolveNodeExecutable();
 	const launch: InspectorLaunch = { executable, argv, displayCommand: formatShellCommand(executable, argv, process.platform, shellFlavorFor(process.platform, (deps.env ?? process.env).SHELL)), allowSteer, allowStop, sessionRoots };
-	if (mission) launch.mission = mission;
 	return launch;
 }
 
@@ -111,7 +94,6 @@ export interface InspectorDispatcherDeps {
 	state?: SubagentState;
 	asyncDirRoot?: string;
 	resultsDir?: string;
-	missions?: MissionStoreConfig;
 	authorityPolicy?: AuthorityPolicyConfig;
 	sessionRoots?: string[];
 	cwd: string;

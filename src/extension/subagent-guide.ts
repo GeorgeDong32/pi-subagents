@@ -6,7 +6,6 @@ export const SUBAGENT_GUIDE_TOPICS = [
 	"overview",
 	"workflows",
 	"agents",
-	"missions",
 	"observability",
 	"tool-reference",
 	"configuration",

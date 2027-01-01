@@ -45,8 +45,6 @@ import { createRunFanoutBudget } from "../../src/runs/shared/run-fanout-budget.t
 import { MainWatchdogRuntime } from "../../src/watchdog/runtime.ts";
 import { SUBAGENT_CHILD_ENV, type ChildRuntimeConfig } from "../../src/runs/shared/child-runtime-config.ts";
 import { createNestedRoute, parseNestedEventRecords } from "../../src/runs/shared/nested-events.ts";
-import { resolveMissionStoreLocation } from "../../src/missions/store.ts";
-import { missionStatePath } from "../../src/missions/workflow-state.ts";
 import { discardPreservedWorktrees } from "../../src/runs/shared/parallel-handoff.ts";
 import { createWorktrees } from "../../src/runs/shared/worktree.ts";
 import { resolveAsyncResumeTarget } from "../../src/runs/background/async-resume.ts";
@@ -891,7 +889,7 @@ When the task asks for a structured result, keep field names exactly as requeste
 		assert.deepEqual(fs.existsSync(DIRS.async) ? fs.readdirSync(DIRS.async).sort() : [], asyncDirsBefore);
 	});
 
-	it("rejects invalid public workflow acceptance defaults before mission or script work", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+	it("rejects invalid public workflow acceptance defaults before launch work", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const executor = makeExecutor([makeAgent("echo")]);
 		const ctx = makeMinimalCtx(tempDir);
 		const params = { async: false, workflowScript: `return "workflow-default-ran";` };
@@ -901,8 +899,8 @@ When the task asks for a structured result, keep field names exactly as requeste
 		assert.equal(rejected.isError, true);
 		assert.match(rejected.content[0]?.text ?? "", /acceptance must be a string level, false, or an object/);
 		assert.equal(rejected.details.workflow, undefined, "invalid default must not execute the workflow");
-		assert.deepEqual(fs.readdirSync(tempDir, { recursive: true }), projectBefore, "invalid default must not create mission or workflow files");
-		assert.deepEqual(fs.readdirSync(agentDir, { recursive: true }), agentBefore, "invalid default must not create mission index files");
+		assert.deepEqual(fs.readdirSync(tempDir, { recursive: true }), projectBefore, "invalid default must not create workflow files");
+		assert.deepEqual(fs.readdirSync(agentDir, { recursive: true }), agentBefore, "invalid default must not create agent files");
 		const accepted = await executor.executePublic("false-workflow-default", { ...params, acceptance: false }, new AbortController().signal, undefined, ctx);
 		assert.equal(accepted.isError, undefined, accepted.content[0]?.text);
 		assert.match(accepted.content[0]?.text ?? "", /workflow-default-ran/);
@@ -1258,7 +1256,6 @@ When the task asks for a structured result, keep field names exactly as requeste
 			"async-host-command",
 			{
 				async: true,
-				mission: false,
 				workflowScript: `return await runs.host("tests", { kind: "command", command: ${JSON.stringify(`${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`)}, timeoutMs: 5000, output: "reports/async-host.log", role: "ci", provider: "local" });`,
 			},
 			new AbortController().signal,
@@ -1291,7 +1288,6 @@ When the task asks for a structured result, keep field names exactly as requeste
 			"async-host-command-failed",
 			{
 				async: true,
-				mission: false,
 				workflowScript: `return await runs.host("tests", { kind: "command", command: ${JSON.stringify(`${JSON.stringify(process.execPath)} ${JSON.stringify(failedScript)}`)}, timeoutMs: 5000, output: "reports/async-host-failed.log" });`,
 			},
 			new AbortController().signal,
@@ -1513,7 +1509,7 @@ When the task asks for a structured result, keep field names exactly as requeste
 		const readLaunch = (runId: string) => JSON.parse(fs.readFileSync(path.join(runLaunchDir(DIRS.async, runId), "launch.json"), "utf-8"));
 		const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 		const launchAndSettle = async (executor: ReturnType<typeof makeExecutor>, id: string, params: Record<string, unknown>, ctx = makeMinimalCtx(tempDir)) => {
-			const started = await executor.executePublic(id, { async: true, mission: false, ...params }, new AbortController().signal, undefined, ctx);
+			const started = await executor.executePublic(id, { async: true, ...params }, new AbortController().signal, undefined, ctx);
 			assert.equal(started.isError, undefined, started.content[0]?.text ?? "workflow launch failed");
 			const runId = started.details.asyncId!;
 			await waitForAsyncState(runId, (status) => status.state === "complete", 15_000);
@@ -1539,7 +1535,7 @@ When the task asks for a structured result, keep field names exactly as requeste
 				version: 2,
 				sessionId: "session-123",
 				source: "script",
-				params: { async: true, mission: false, workflowScript: script, args: { n: 1 }, cwd },
+				params: { async: true, workflowScript: script, args: { n: 1 }, cwd },
 				scriptDigest: sha256(script),
 			});
 		});
@@ -1569,14 +1565,14 @@ When the task asks for a structured result, keep field names exactly as requeste
 					version: 2,
 					sessionId: "session-123",
 					source: "resource",
-					params: { async: true, mission: false, workflow: "test.launch", args: { x: 2 }, cwd: tempDir },
+					params: { async: true, workflow: "test.launch", args: { x: 2 }, cwd: tempDir },
 					scriptDigest: sha256(script),
 				});
 			} finally { registration.dispose(); }
 		});
 
 		it("saves a launch made outside the tool (schedule ticks, delegation) as internal, without params", { timeout: 30_000, skip }, async () => {
-			const started = await makeExecutor([makeAgent("echo")]).execute("launch-internal", { workflowScript: "return 1;", async: true, mission: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+			const started = await makeExecutor([makeAgent("echo")]).execute("launch-internal", { workflowScript: "return 1;", async: true }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 			const runId = started.details.asyncId!;
 			await waitForAsyncState(runId, (status) => status.state === "complete", 15_000);
 			assert.deepEqual(readLaunch(runId), { version: 2, sessionId: "session-123", source: "internal", scriptDigest: sha256("return 1;") });
@@ -1594,7 +1590,7 @@ When the task asks for a structured result, keep field names exactly as requeste
 			syncBuiltinESMExports();
 			let failed: Awaited<ReturnType<typeof executor.executePublic>>;
 			try {
-				failed = await executor.executePublic("launch-unsaved", { workflowScript: "return 1;", async: true, mission: false }, new AbortController().signal, undefined, ctx);
+				failed = await executor.executePublic("launch-unsaved", { workflowScript: "return 1;", async: true }, new AbortController().signal, undefined, ctx);
 			} finally {
 				t.mock.restoreAll();
 				syncBuiltinESMExports();
@@ -1624,7 +1620,7 @@ When the task asks for a structured result, keep field names exactly as requeste
 			syncBuiltinESMExports();
 			let failed: Awaited<ReturnType<typeof executor.executePublic>>;
 			try {
-				failed = await executor.executePublic("claim-unwritten", { workflowScript: script, reuseFrom: sourceId, async: true, mission: false }, new AbortController().signal, undefined, ctx);
+				failed = await executor.executePublic("claim-unwritten", { workflowScript: script, reuseFrom: sourceId, async: true }, new AbortController().signal, undefined, ctx);
 			} finally {
 				t.mock.restoreAll();
 				syncBuiltinESMExports();
@@ -1647,7 +1643,7 @@ When the task asks for a structured result, keep field names exactly as requeste
 			const start = (params: Record<string, unknown>, sessionId?: string) => {
 				const ctx = makeMinimalCtx(tempDir);
 				if (sessionId) ctx.sessionManager.getSessionId = () => sessionId;
-				return executor.execute(`workflow-reuse-${Date.now()}-${Math.random().toString(16).slice(2)}`, { async: true, mission: false, ...params }, new AbortController().signal, undefined, ctx);
+				return executor.execute(`workflow-reuse-${Date.now()}-${Math.random().toString(16).slice(2)}`, { async: true, ...params }, new AbortController().signal, undefined, ctx);
 			};
 			const launch = async (params: Record<string, unknown>, sessionId?: string): Promise<string> => {
 				const started = await start(params, sessionId);
@@ -2723,7 +2719,6 @@ When the task asks for a structured result, keep field names exactly as requeste
 		const childDir = path.join(DIRS.async, runId);
 		const resultPath = path.join(childDir, "workflow-result.json");
 		fs.mkdirSync(childDir, { recursive: true });
-		fs.writeFileSync(path.join(childDir, "mission.json"), "{}", "utf-8");
 		const payload = { id: runId, runId, sessionId, toolCallId, asyncDir: childDir, state: "complete", success: true, results: [{ agent: "echo", output: "recoverable publication—not imported", success: true }] };
 		assert.deepEqual(writeAsyncResultFile(resultPath, payload), { state: "public" });
 		writePendingAsyncResultFile(resultPath, payload);
@@ -2734,7 +2729,6 @@ When the task asks for a structured result, keep field names exactly as requeste
 			path.join(childDir, "result-index", "sessions", encodeIndexSegment(sessionId), `${encodedRun}.json`),
 			path.join(childDir, "result-index", "runs", `${encodedRun}.json`),
 			path.join(childDir, "result-index", "tool-calls", encodeIndexSegment(toolCallId), `${encodedRun}.json`),
-			path.join(childDir, "result-index", "observers", "mission", `${encodedRun}.json`),
 		];
 		for (const file of seededPaths) assert.equal(fs.statSync(file).isFile(), true, file);
 		const before = seededPaths.map((file) => fs.readFileSync(file));
@@ -2786,7 +2780,6 @@ When the task asks for a structured result, keep field names exactly as requeste
 		const childDir = path.join(DIRS.async, runId);
 		const resultPath = path.join(childDir, "workflow-result.json");
 		fs.mkdirSync(childDir, { recursive: true });
-		fs.writeFileSync(path.join(childDir, "mission.json"), "{}", "utf-8");
 		const payload = { id: runId, runId, sessionId, toolCallId, asyncDir: childDir, state: "complete", success: true, results: [{ agent: "echo", output: "imported despite cleanup failure", success: true, usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 1 } }] };
 		writeAsyncResultFile(resultPath, payload);
 		writePendingAsyncResultFile(resultPath, payload);
@@ -3177,142 +3170,6 @@ When the task asks for a structured result, keep field names exactly as requeste
 		assert.match(result.content[0]?.text ?? "", /No running or queued async run was found/);
 		assert.doesNotMatch(result.content[0]?.text ?? "", /reload recovery/);
 		fs.rmSync(asyncDir, { recursive: true, force: true });
-	});
-
-	it("keeps a git worktree clean while routing workflow children through one automatic mission", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ output: "scanned auth" });
-		mockPi.onCall({ output: "reviewed auth" });
-		const projectDir = path.join(tempDir, "project");
-		const agentDir = path.join(tempDir, "agent");
-		fs.mkdirSync(projectDir);
-		execFileSync("git", ["init"], { cwd: projectDir, stdio: "ignore" });
-		execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: projectDir });
-		execFileSync("git", ["config", "user.name", "Test User"], { cwd: projectDir });
-		fs.writeFileSync(path.join(projectDir, "base.txt"), "base\n", "utf-8");
-		execFileSync("git", ["add", "base.txt"], { cwd: projectDir });
-		execFileSync("git", ["commit", "-m", "base"], { cwd: projectDir, stdio: "ignore" });
-		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-		process.env.PI_CODING_AGENT_DIR = agentDir;
-		try {
-			const executor = makeExecutor([makeAgent("echo")], { missions: { globalIndex: false } });
-			const result = await executor.execute(
-				"scripted-workflow",
-				{
-					async: false,
-					workflowScript: `
-						const stateType = typeof state;
-						const scan = await runs.run("scan", { agent: "echo", task: "Scan auth" });
-						const review = await runs.run("review", { agent: "echo", task: "Review: " + scan.output });
-						return { output: review.output, stateType };
-					`,
-				},
-				new AbortController().signal,
-				undefined,
-				makeMinimalCtx(projectDir),
-			);
-
-			assert.equal(result.isError, undefined);
-			assert.match(result.content[0]?.text ?? "", /reviewed auth/);
-			assert.equal(result.details.mode, "workflow");
-			assert.equal(result.details.results.length, 2);
-			assert.deepEqual(result.details.results.map((entry) => entry.workflowKey), ["scan", "review"]);
-			assert.equal(result.details.workflow?.value && (result.details.workflow.value as { stateType?: unknown }).stateType, "object");
-			assert.ok(result.details.missionId);
-			const missionFiles = fs.readdirSync(path.join(agentDir, "missions", "projects"), { recursive: true })
-				.filter((entry) => typeof entry === "string" && entry.endsWith(".json"));
-			assert.equal(missionFiles.length, 1);
-			const mission = JSON.parse(fs.readFileSync(path.join(agentDir, "missions", "projects", missionFiles[0]!), "utf-8")) as { objective?: string };
-			assert.equal(mission.objective, utils.PROMPT_REDACTED);
-			assert.deepEqual(result.details.workflow?.trace.filter((entry) => entry.state === "completed").map((entry) => entry.key), ["scan", "review"]);
-			assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: projectDir, encoding: "utf-8" }), "");
-		} finally {
-			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		}
-	});
-
-	it("keeps workflow children mission-detached when automatic mission persistence fails", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ output: "scanned auth" });
-		mockPi.onCall({ output: "reviewed auth" });
-		const blockedIndex = path.join(tempDir, "blocked-mission-index");
-		fs.writeFileSync(blockedIndex, "not a directory", "utf-8");
-		const executor = makeExecutor([makeAgent("echo")], { missions: { directory: ".pi/subagents/missions", globalIndexDir: blockedIndex } });
-
-		const result = await executor.execute(
-			"scripted-workflow-mission-warning",
-			{
-				async: false,
-				workflowScript: `
-					const scan = await runs.run("scan", { agent: "echo", task: "Scan auth" });
-					const review = await runs.run("review", { agent: "echo", task: "Review: " + scan.output });
-					return review.output;
-				`,
-			},
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, undefined);
-		assert.equal(result.details.missionId, undefined);
-		assert.match(result.details.missionWarning ?? "", /Mission tracking unavailable/);
-		assert.equal(result.details.results.length, 2);
-		const missionDir = path.join(tempDir, ".pi/subagents", "missions");
-		const missionFiles = fs.existsSync(missionDir) ? fs.readdirSync(missionDir).filter((entry) => entry.endsWith(".json")) : [];
-		assert.equal(missionFiles.length, 1);
-	});
-
-	it("shares durable workflow state across a mission and omits it for mission:false", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-		const projectDir = path.join(tempDir, "project");
-		const agentDir = path.join(tempDir, "agent");
-		fs.mkdirSync(projectDir);
-		process.env.PI_CODING_AGENT_DIR = agentDir;
-		try {
-			const executor = makeExecutor([makeAgent("echo")], { missions: { globalIndex: false } });
-			const first = await executor.execute(
-				"mission-state-first",
-				{
-					async: false,
-					mission: { title: "Stateful workflow" },
-					workflowScript: `await state.set("review.stage", { count: 1 }); return await state.get("review.stage");`,
-				},
-				new AbortController().signal,
-				undefined,
-				makeMinimalCtx(projectDir),
-			);
-			assert.equal(first.isError, undefined, first.content[0]?.text ?? "first workflow failed");
-			assert.ok(first.details.missionId);
-			assert.deepEqual(first.details.workflow?.value, { count: 1 });
-			const location = resolveMissionStoreLocation({ projectRoot: projectDir, agentDir });
-			const statePath = missionStatePath(location, first.details.missionId);
-			assert.equal(fs.existsSync(statePath), true);
-			assert.equal(path.relative(projectDir, statePath).startsWith(".."), true);
-
-			const second = await executor.execute(
-				"mission-state-second",
-				{ async: false, missionId: first.details.missionId, workflowScript: `return await state.get("review.stage");` },
-				new AbortController().signal,
-				undefined,
-				makeMinimalCtx(projectDir),
-			);
-			assert.equal(second.isError, undefined, second.content[0]?.text ?? "second workflow failed");
-			assert.deepEqual(second.details.workflow?.value, { count: 1 });
-
-			const ephemeral = await executor.execute(
-				"mission-state-off",
-				{ async: false, mission: false, workflowScript: `return typeof state;` },
-				new AbortController().signal,
-				undefined,
-				makeMinimalCtx(projectDir),
-			);
-			assert.equal(ephemeral.isError, undefined, ephemeral.content[0]?.text ?? "ephemeral workflow failed");
-			assert.equal(ephemeral.details.workflow?.value, "undefined");
-			assert.equal(ephemeral.details.missionId, undefined);
-		} finally {
-			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-		}
 	});
 
 	it("runs a direct single child in a managed worktree", { skip: !createSubagentExecutor || process.platform === "win32" ? "executor unavailable or worktree paths differ on Windows" : undefined }, async () => {

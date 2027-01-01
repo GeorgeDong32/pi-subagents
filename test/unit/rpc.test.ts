@@ -290,7 +290,7 @@ describe("subagent extension RPC bridge", () => {
 			{ action: "schedule.pause", id: "nightly" },
 		]);
 
-		const denied = await request(events, "manage-denied", "manage", { action: "mission.close", id: "mission-1" });
+		const denied = await request(events, "manage-denied", "manage", { action: "worktree.discard" });
 		assert.equal(denied.success, false);
 		assert.equal((denied as { error: { code: string } }).error.code, "invalid_params");
 		const missingId = await request(events, "manage-missing", "manage", { action: "schedule.run" });

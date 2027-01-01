@@ -27,7 +27,7 @@ describe("host workflow result publication", { skip: !available }, () => {
 		const executor = createSubagentExecutor!({ pi: { events: createEventBus(), getSessionName: () => undefined }, state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
 			config: {}, asyncByDefault: false, tempArtifactsDir: tempDir, getSubagentSessionRoot: () => tempDir, expandTilde: (p: string) => p, discoverAgents: () => ({ agents: [] }),
 		});
-		const launch = await executor.execute(parentToolCallId, { workflowScript: "return 'ok';", async: true, mission: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+		const launch = await executor.execute(parentToolCallId, { workflowScript: "return 'ok';", async: true }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 		assert.notEqual(launch.isError, true, launch.content[0]?.text);
 		const payload = await readAsyncPayload(launch.details.asyncId!);
 		assert.equal(payload.success, true);
@@ -50,7 +50,7 @@ describe("host workflow result publication", { skip: !available }, () => {
 		const notifier = registerSubagentNotify(pi, state, { batchConfig: { enabled: false } });
 		let childId: string | undefined;
 		try {
-			const result = await executor.execute("dispatch-reporting", { async: background, mission: false,
+			const result = await executor.execute("dispatch-reporting", { async: background,
 				workflowScript: 'return await runs.run("child", { agent: "worker", task: "Wait for fixture release", async: true });',
 			}, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 			assert.notEqual(result.isError, true, result.content[0]?.text);
@@ -112,7 +112,7 @@ describe("host workflow result publication", { skip: !available }, () => {
 			const executor = createSubagentExecutor!({ pi: { events: createEventBus(), getSessionName: () => undefined }, state,
 				config: {}, asyncByDefault: false, tempArtifactsDir: tempDir, getSubagentSessionRoot: () => tempDir, expandTilde: (p: string) => p, discoverAgents: () => ({ agents: [] }),
 			});
-			const launch = await executor.execute("workflow-terminal-eperm", { workflowScript: "throw new Error('every child hit a rate limit')", async: true, mission: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
+			const launch = await executor.execute("workflow-terminal-eperm", { workflowScript: "throw new Error('every child hit a rate limit')", async: true }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 			assert.notEqual(launch.isError, true, launch.content[0]?.text);
 			const id = launch.details.asyncId!;
 			await bounded(published.promise);

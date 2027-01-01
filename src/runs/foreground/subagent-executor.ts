@@ -124,11 +124,6 @@ import { externalCliReceiptMetadata, normalizeExternalCliRunnerStatus } from "..
 import { formatHerdrMachineRunnerUnsupported, resolveMachinePlacement } from "../shared/herdr-machine.ts";
 import { checkRequiredRunnerLauncher, lookupRunnerLauncher, REQUIRE_LAUNCHER_SCOPE_ERROR, resolveAgentRunnerLauncher } from "../shared/runner-launcher.ts";
 import { applyForceTopLevelAsyncOverride } from "../background/top-level-async.ts";
-import { handleMissionAction, MISSION_ACTIONS } from "../../missions/actions.ts";
-import { attachMissionToLaunchResult, missionAcceptanceStatus, prepareMissionLaunch, writeMissionAsyncBinding, type MissionLaunchBinding } from "../../missions/lifecycle.ts";
-import { MissionNotFoundError, updateMission } from "../../missions/store.ts";
-import type { MissionWorkflowChildUpdate } from "../../missions/types.ts";
-import { createMissionWorkflowState } from "../../missions/workflow-state.ts";
 import { authorityConfirmTitle, managementActionAuthority } from "../../policy/authority.ts";
 import { handleInspectorAction, INSPECTOR_ACTIONS } from "../../inspectors/actions.ts";
 import { getInspectorPlugins } from "../../inspectors/plugins.ts";
@@ -445,14 +440,6 @@ export interface SubagentParamsLike {
 	overlap?: "skip";
 	catchUp?: "none" | "latest";
 	additional?: number;
-	missionId?: string;
-	mission?: unknown;
-	missionUpdate?: unknown;
-	missionStatus?: string;
-	missionScope?: string;
-	runMode?: string;
-	runStatus?: string;
-	summary?: string;
 }
 
 function rememberParentModel(state: { currentSessionId?: string | null; lastParentModel?: ParentModel }, sessionId: string | null, model: unknown): ParentModel | undefined {
@@ -4212,7 +4199,7 @@ function prepareWorkflowChildLaunchParams(input: {
 	workflowAgentScope?: unknown;
 	outputOverride?: string;
 	outputClaimPath?: string;
-	options?: { missionDetached?: boolean; suppressRoutineResultIntercom?: boolean; awaitDetachedChild?: boolean; runFanoutBudget?: RunFanoutBudgetDescriptor; parentDeadlineAt?: number; capabilityCeiling?: ResolvedSubagentCapabilityCeiling };
+	options?: { suppressRoutineResultIntercom?: boolean; awaitDetachedChild?: boolean; runFanoutBudget?: RunFanoutBudgetDescriptor; parentDeadlineAt?: number; capabilityCeiling?: ResolvedSubagentCapabilityCeiling };
 }): SubagentParamsLike {
 	let childParams = input.childParams;
 	const usesDefaultOutput = input.childParams.output === undefined && input.childParams.resume === undefined;
@@ -4871,72 +4858,12 @@ const workflowLaunchObservers = new WeakMap<object, (launch: { agent: string; se
 const workflowOwnedUsageBudgets = new WeakMap<object, UsageBudgetConfig>();
 const workflowRetainedRequiredExtensions = new WeakMap<object, RequiredChildExtensionSnapshot>();
 
-/**
- * Terminal-mission retention can remove a mission while its children still
- * report. Remember it to prevent later heartbeats from warning repeatedly.
- */
-const missionsMissingFromStore = new Set<string>();
-
-function recordMissionWorkflowChild(
-	binding: MissionLaunchBinding | undefined,
-	workflowRunId: string,
-	key: string,
-	update: Omit<MissionWorkflowChildUpdate, "workflowRunId" | "key">,
-): void {
-	if (!binding || missionsMissingFromStore.has(binding.missionId)) return;
-	const { task: _task, ...durableUpdate } = update;
-	try {
-		updateMission(binding.location, binding.missionId, { upsertWorkflowChildren: [{ workflowRunId, key, ...durableUpdate }] });
-	} catch (error) {
-		if (error instanceof MissionNotFoundError) {
-			missionsMissingFromStore.add(binding.missionId);
-			console.warn(`[pi-subagents] Mission '${binding.missionId}' is no longer in the mission store; stopped recording its workflow children. Terminal-mission retention can prune a mission while its run is still active.`);
-			return;
-		}
-		console.warn(`[pi-subagents] Failed to record mission workflow child '${key}': ${error instanceof Error ? error.message : String(error)}`);
-	}
-}
-
-export function missionWorkflowChildStatus(result: AgentToolResult<Details>): string {
+function workflowChildRunStatus(result: AgentToolResult<Details>): "paused" | "failed" | "running" | "completed" {
 	const childResults = result.details.results;
 	if (childResults.some((child) => child.detached || child.interrupted)) return "paused";
 	if (result.isError === true || childResults.some((child) => child.exitCode !== 0)) return "failed";
 	if (childResults.length === 0 && (result.details.asyncId || result.details.asyncDir)) return "running";
 	return "completed";
-}
-
-export async function runMissionWorkflowChild(
-	binding: MissionLaunchBinding | undefined,
-	workflowRunId: string,
-	key: string,
-	phase: string | undefined,
-	run: () => Promise<AgentToolResult<Details>>,
-): Promise<AgentToolResult<Details>> {
-	try {
-		return await run();
-	} catch (error) {
-		recordMissionWorkflowChild(binding, workflowRunId, key, {
-			status: "failed",
-			completedAt: new Date().toISOString(),
-			heartbeat: { status: "failed", ...(phase ? { phase } : {}), message: error instanceof Error ? error.message : String(error) },
-		});
-		throw error;
-	}
-}
-
-export function bindMissionWorkflowChildAsyncLaunch(
-	params: SubagentParamsLike,
-	binding: MissionLaunchBinding | undefined,
-	asyncByDefault: boolean,
-	asyncId: string = randomUUID(),
-	nestedRootRunId?: string,
-): SubagentParamsLike {
-	const requestedAsync = params.async ?? asyncByDefault;
-	if (!binding || !requestedAsync || params.clarify === true) return params;
-	const id = asyncId.trim();
-	if (!id || path.basename(id) !== id) throw new Error("workflow child async id must be a single path segment");
-	writeMissionAsyncBinding(path.join(nestedRootRunId ? nestedRunScope(nestedRootRunId).asyncDirRoot : DIRS.async, id), binding);
-	return { ...params, workflowChildAsyncId: id };
 }
 
 function workflowChildResult(
@@ -4946,7 +4873,7 @@ function workflowChildResult(
 	resumeState?: SubagentState,
 	forcedTerminalOutcome?: WorkflowTerminalOutcome,
 ): WorkflowScriptChildResult {
-	const running = missionWorkflowChildStatus(result) === "running";
+	const running = workflowChildRunStatus(result) === "running";
 	// The receipt opens with the workflow-wide run fan-out line, which says nothing about this child.
 	const fanoutPrefix = result.details.runFanoutBudget ? `${formatRunFanoutBudget(result.details.runFanoutBudget)}\n` : undefined;
 	const fullReceipt = result.content.map((part) => part.type === "text" ? part.text : "").filter(Boolean).join("\n");
@@ -5347,7 +5274,7 @@ export function prepareWorkflowLaunchParams(
 	childParams: Record<string, unknown>,
 	parentWorkflowRunId: string,
 	workflowKey: string,
-	options: { missionDetached?: boolean; suppressRoutineResultIntercom?: boolean; awaitDetachedChild?: boolean; runFanoutBudget?: RunFanoutBudgetDescriptor; parentDeadlineAt?: number; externalAsyncRequired?: boolean; capabilityCeiling?: ResolvedSubagentCapabilityCeiling; outputClaimPath?: string } = {},
+	options: { suppressRoutineResultIntercom?: boolean; awaitDetachedChild?: boolean; runFanoutBudget?: RunFanoutBudgetDescriptor; parentDeadlineAt?: number; externalAsyncRequired?: boolean; capabilityCeiling?: ResolvedSubagentCapabilityCeiling; outputClaimPath?: string } = {},
 ): SubagentParamsLike {
 	// Before the resume branch below, which rebuilds params field by field and would drop the requirement.
 	if (childParams.requireLauncher !== undefined || workflowDefaults.requireLauncher !== undefined) throw new Error(REQUIRE_LAUNCHER_SCOPE_ERROR);
@@ -5403,9 +5330,8 @@ export function prepareWorkflowLaunchParams(
 			...(acceptance !== undefined ? { acceptance: acceptance as AcceptanceInput } : {}),
 			...(output !== undefined ? { output: output as string | boolean } : {}),
 			...(outputMode !== undefined ? { outputMode: outputMode as OutputMode } : {}),
-			...(options.runFanoutBudget ? { runFanoutBudget: { ...options.runFanoutBudget, parentPath: `${options.runFanoutBudget.parentPath ? `${options.runFanoutBudget.parentPath}/` : ""}workflow[${workflowKey}]` } } : {}),
-			...(options.missionDetached ? { mission: false } : {}),
-			...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
+		...(options.runFanoutBudget ? { runFanoutBudget: { ...options.runFanoutBudget, parentPath: `${options.runFanoutBudget.parentPath ? `${options.runFanoutBudget.parentPath}/` : ""}workflow[${workflowKey}]` } } : {}),
+		...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
 			...(toolBudget !== undefined ? { toolBudget: toolBudget as ToolBudgetConfig } : {}),
 			...(control !== undefined ? { control } : {}),
 			...(intercomBridge !== undefined ? { intercomBridge: intercomBridge as IntercomBridgeConfig } : {}),
@@ -5420,7 +5346,6 @@ export function prepareWorkflowLaunchParams(
 		...childParams,
 		...(control !== undefined ? { control } : {}),
 		...(asyncOmitted ? { workflowAwaitAsync: true } : {}),
-		...(options.missionDetached ? { mission: false } : {}),
 		workflowParentRunId: parentWorkflowRunId,
 		workflowKey,
 		...(options.outputClaimPath ? { workflowOutputClaimPath: options.outputClaimPath } : {}),
@@ -5852,9 +5777,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			const chatProgressResult = resolveWorkflowChatProgress({ requested: requestParams.chatProgress, parentCwd, workflowCwd, background: requestParams.async !== false });
 			if (chatProgressResult.error) return { content: [{ type: "text", text: chatProgressResult.error }], isError: true, details: { mode: "workflow", results: [] } };
 			const chatProgress = chatProgressResult.projection!;
-			const explicitMission = requestParams.missionId !== undefined || requestParams.mission !== undefined;
-			const autoMission = !explicitMission;
-			const workflowPreview = autoMission ? previewSimpleWorkflowRun(requestParams.workflowScript) : undefined;
+			const workflowPreview = previewSimpleWorkflowRun(requestParams.workflowScript);
 			const previewAgent = workflowPreview?.agent?.trim() || undefined;
 			const scriptFirstLine = requestParams.workflowScript.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "Workflow";
 			const boundedScriptPreview = scriptFirstLine.length > 100 ? `${scriptFirstLine.slice(0, 97)}...` : scriptFirstLine;
@@ -5906,35 +5829,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				workflowCapacity?.rollback();
 				return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "workflow", results: [] } };
 			}
-			let missionBinding: MissionLaunchBinding | undefined;
-			let missionWarning: string | undefined;
-			try {
-				missionBinding = prepareMissionLaunch({
-					params: autoMission ? { ...requestParams, task: derivedObjective } : requestParams,
-					projectRoot: workflowCwd,
-					...(deps.config.missions ? { config: deps.config.missions } : {}),
-					ownerSessionId: resolveCurrentSessionId(ctx.sessionManager),
-				});
-			} catch (error) {
-				if (explicitMission) {
-					workflowCapacity?.rollback();
-					return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true, details: { mode: "workflow", results: [] } };
-				}
-				missionWarning = `Mission tracking unavailable: ${error instanceof Error ? error.message : String(error)}`;
-			}
-			const detachWorkflowChildMissions = autoMission || missionBinding !== undefined || requestParams.mission === false;
-			const workflowState = missionBinding ? createMissionWorkflowState(missionBinding.location, missionBinding.missionId) : undefined;
-			const attachWorkflowMission = (result: AgentToolResult<Details>): AgentToolResult<Details> => {
-				if (!missionBinding) return missionWarning ? { ...result, details: { ...result.details, missionWarning } } : result;
-				try {
-					return attachMissionToLaunchResult({ binding: missionBinding, result });
-				} catch (error) {
-					const warning = `Mission tracking unavailable after launch: ${error instanceof Error ? error.message : String(error)}`;
-					return explicitMission
-						? { ...result, isError: true, content: [...result.content, { type: "text", text: warning }], details: { ...result.details, missionWarning: warning } }
-						: { ...result, details: { ...result.details, missionWarning: warning } };
-				}
-			};
 			if (workflowRunId) {
 				const toolCallId = _id;
 				const workflowSessionRoot = requestParams.sessionDir
@@ -6385,7 +6279,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					const workflowDeadlineAt = timeout === undefined ? undefined : Date.now() + timeout;
 					const workflowResults: SingleResult[] = [];
 					const workflowChildRunIds = new Map<string, string>();
-					const { args: _args, action: _action, agent: _agent, task: _task, resume: _resume, tasks: _tasks, chain: _chain, concurrency: _concurrency, foregroundOnly: _foregroundOnly, clarify: _clarify, timeoutMs: _timeoutMs, maxRuntimeMs: _maxRuntimeMs, usageBudget: _usageBudget, missionId: _missionId, mission: _mission, preflight: _preflight, globalConcurrencyLimit: _globalConcurrencyLimit, maxSubagentSpawnsPerRun: _maxSubagentSpawnsPerRun, ...workflowChildDefaults } = workflowRequest;
+					const { args: _args, action: _action, agent: _agent, task: _task, resume: _resume, tasks: _tasks, chain: _chain, concurrency: _concurrency, foregroundOnly: _foregroundOnly, clarify: _clarify, timeoutMs: _timeoutMs, maxRuntimeMs: _maxRuntimeMs, usageBudget: _usageBudget, preflight: _preflight, globalConcurrencyLimit: _globalConcurrencyLimit, maxSubagentSpawnsPerRun: _maxSubagentSpawnsPerRun, ...workflowChildDefaults } = workflowRequest;
 					const workflowOutput = typeof workflowChildDefaults.output === "string" || typeof workflowChildDefaults.output === "boolean" ? workflowChildDefaults.output : undefined;
 					const configuredOutputBaseDir = resolveConfiguredSingleRunOutputBaseDir(deps);
 					const workflowAggregateOutputPath = resolveSingleOutputPath(workflowOutput, parentCwd, workflowCwd, resolveSingleRunOutputBaseDir(deps, workflowArtifactsDir, workflowRunId));
@@ -6606,7 +6500,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									return { ok: true, started: drain(() => queueMicrotask(() => controller.abort(new Error("Workflow drained: started children finished; no new children were started.")))) };
 								});
 							},
-							...(workflowState ? { state: workflowState } : {}),
 							onTrace: updateTrace,
 							onChildSettled: (notification) => {
 								const journalFingerprint = workflowJournalFingerprints.get(notification.childKey);
@@ -6715,24 +6608,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								if (workflowUsageBudget.budget && childParams.async === true) return workflowChildResult(key, buildRequestedModeError(childParams as SubagentParamsLike, "workflow usageBudget does not support async runs.run launches."), childParams, deps.state);
 								const budgetState = usageBudgetState(workflowUsageBudget.budget, sumResultsCost(workflowResults));
 								if (budgetState?.exhausted) return workflowChildResult(key, buildRequestedModeError(childParams as SubagentParamsLike, usageBudgetExceededMessage(budgetState)), childParams, deps.state, { state: "partial", reason: "budget_exhausted" });
-								const childPhase = typeof childParams.phase === "string" && childParams.phase.trim() ? childParams.phase.trim() : undefined;
-								const childLabel = typeof childParams.label === "string" && childParams.label.trim() ? childParams.label.trim() : undefined;
-								recordMissionWorkflowChild(missionBinding, workflowRunId, key, {
-									status: "running",
-									...(typeof childParams.agent === "string" && childParams.agent.trim() ? { agent: childParams.agent.trim() } : {}),
-									...(childLabel ? { label: childLabel } : {}),
-									...(childPhase ? { phase: childPhase } : {}),
-									heartbeat: { status: "running", ...(childPhase ? { phase: childPhase } : {}) },
-								});
 								let preparedChildParams: SubagentParamsLike | undefined;
-								const result = await runMissionWorkflowChild(missionBinding, workflowRunId, key, childPhase, async () => {
-									const childRequest = bindMissionWorkflowChildAsyncLaunch(
-										{ ...prepareWorkflowChildLaunchParams({ workflowDefaults: workflowChildDefaults, childParams, parentWorkflowRunId: workflowRunId, workflowKey: key, ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, outputOverride: childOutputOverrides.get(key), outputClaimPath: childOutputClaimPaths.get(key), options: { missionDetached: detachWorkflowChildMissions, awaitDetachedChild: true, runFanoutBudget: workflowFanoutBudget, parentDeadlineAt: workflowDeadlineAt, capabilityCeiling: workflowCapabilityCeiling } }), runFanoutAdmitted: admission.admitted },
-										missionBinding,
-										deps.asyncByDefault,
-										undefined,
-										inheritedNestedRoute(deps)?.rootRunId,
-									);
+								const result = await (async () => {
+									const childRequest = { ...prepareWorkflowChildLaunchParams({ workflowDefaults: workflowChildDefaults, childParams, parentWorkflowRunId: workflowRunId, workflowKey: key, ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, outputOverride: childOutputOverrides.get(key), outputClaimPath: childOutputClaimPaths.get(key), options: { awaitDetachedChild: true, runFanoutBudget: workflowFanoutBudget, parentDeadlineAt: workflowDeadlineAt, capabilityCeiling: workflowCapabilityCeiling } }), runFanoutAdmitted: admission.admitted };
 									preparedChildParams = childRequest;
 									const approval = await approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(workflowRunId, key, childRequest, childParams.agent, parentCwd, discoverWorkflowAgents), workflowSignal);
 									if ("refusal" in approval) return buildRequestedModeError(childRequest, approval.refusal);
@@ -6754,7 +6632,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 											if (step.runId) pendingWorkflowChildAnnouncements.set(key, step);
 											persist({ tolerateStatusWriteFailure: true });
 										}
-										recordMissionWorkflowChild(missionBinding, workflowRunId, key, { status: "running", agent: launch.agent, ...(launch.sessionFile ? { sessionPath: launch.sessionFile } : {}) });
 									});
 									return execute(randomUUID(), childRequest, workflowSignal, (update) => {
 										const progress = update.details.progress?.[0];
@@ -6779,12 +6656,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 										step.error = progress.error;
 										projectWorkflowActivity();
 										persist({ tolerateStatusWriteFailure: true });
-										recordMissionWorkflowChild(missionBinding, workflowRunId, key, {
-											status: step.status,
-											heartbeat: { status: step.status, ...(childPhase ? { phase: childPhase } : {}) },
-										});
 									}, ctx, preserveActiveSession, workflowParentModel);
-								});
+								})();
 								workflowResults.push(...result.details.results);
 								for (const childResult of result.details.results) {
 									if (childResult.savedOutputPath) producedChildOutputPaths.add(resolveWorkflowHostOutputClaimPath(childResult.savedOutputPath));
@@ -6797,18 +6670,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									if (child.runId) step.runId = child.runId;
 									if (child.lane) step.lane = child.lane;
 								}
-								if (result.details.asyncDir && missionBinding) writeMissionAsyncBinding(result.details.asyncDir, missionBinding);
-								const childStatus = missionWorkflowChildStatus(result);
-								recordMissionWorkflowChild(missionBinding, workflowRunId, key, {
-									status: childStatus,
-									...(child.runId ? { runId: child.runId } : {}),
-									...(result.details.results[0]?.agent ? { agent: result.details.results[0].agent } : {}),
-									...(result.details.results[0]?.sessionFile ? { sessionPath: result.details.results[0].sessionFile } : {}),
-									artifactPaths: child.artifactPaths,
-									...(["completed", "failed"].includes(childStatus) ? { completedAt: new Date().toISOString() } : {}),
-									acceptanceStatus: missionAcceptanceStatus(result.details.results),
-									heartbeat: { status: childStatus, ...(childPhase ? { phase: childPhase } : {}) },
-								});
 								if (result.details.asyncId) {
 									const childJob = deps.state.asyncJobs.get(result.details.asyncId);
 									if (childJob) { childJob.parentWorkflowRunId = workflowRunId; childJob.workflowKey = key; }
@@ -6920,12 +6781,12 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 							?? deps.state.activeAsyncCapacity;
 					}
 				});
-				return attachWorkflowMission(withRunFanoutBudget({
+				return withRunFanoutBudget({
 					content: [{ type: "text", text: `${workflowPreflight ? `${formatWorkflowPreflight(workflowPreflight)}\n\n` : ""}${formatAsyncStartedMessage(`Async workflow [${workflowRunId}]`, ctx.hasUI === true)}` }],
 					details: { mode: "workflow", runId: workflowRunId, toolCallId, asyncId: workflowRunId, asyncDir, results: [], ...(workflowPreflight ? { preflight: workflowPreflight } : {}), workflow: status.workflow, workflowChildren: status.workflowChildren, chatProgress, ...(deps.state.activeAsyncCapacity ? { activeAsyncCapacity: deps.state.activeAsyncCapacity } : {}) },
-				}, workflowFanoutBudget));
+				}, workflowFanoutBudget);
 			}
-			const { workflowScript: _workflowScript, args: _args, action: _action, agent: _agent, task: _task, resume: _resume, tasks: _tasks, chain: _chain, concurrency: _concurrency, async: _async, foregroundOnly: _foregroundOnly, clarify: _clarify, timeoutMs: _timeoutMs, maxRuntimeMs: _maxRuntimeMs, usageBudget: _usageBudget, chatProgress: _chatProgress, missionId: _missionId, mission: _mission, preflight: _preflight, globalConcurrencyLimit: _globalConcurrencyLimit, maxSubagentSpawnsPerRun: _maxSubagentSpawnsPerRun, ...workflowChildDefaults } = requestParams;
+			const { workflowScript: _workflowScript, args: _args, action: _action, agent: _agent, task: _task, resume: _resume, tasks: _tasks, chain: _chain, concurrency: _concurrency, async: _async, foregroundOnly: _foregroundOnly, clarify: _clarify, timeoutMs: _timeoutMs, maxRuntimeMs: _maxRuntimeMs, usageBudget: _usageBudget, chatProgress: _chatProgress, preflight: _preflight, globalConcurrencyLimit: _globalConcurrencyLimit, maxSubagentSpawnsPerRun: _maxSubagentSpawnsPerRun, ...workflowChildDefaults } = requestParams;
 			const workflowOutput = typeof workflowChildDefaults.output === "string" || typeof workflowChildDefaults.output === "boolean" ? workflowChildDefaults.output : undefined;
 			const configuredOutputBaseDir = resolveConfiguredSingleRunOutputBaseDir(deps);
 			const workflowAggregateOutputPath = resolveSingleOutputPath(workflowOutput, ctx.cwd, workflowCwd, resolveSingleRunOutputBaseDir(deps, workflowArtifactsDir, foregroundWorkflowRunId));
@@ -6977,10 +6838,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					processCwd: ctx.cwd,
 					...(delegatedWorkflowPermit ? { oneUsePermit: { claim: (key: string) => claimWorkflowChildPermit(delegatedWorkflowPermit, foregroundWorkflowRunId, key) } } : {}),
 					globalConcurrencyLimit: requestParams.globalConcurrencyLimit ?? deps.config.globalConcurrencyLimit,
-					timeoutMs: timeout,
-					signal,
-					...(workflowState ? { state: workflowState } : {}),
-					...(workflowHost ? { host: workflowHost } : {}),
+						timeoutMs: timeout,
+						signal,
+						...(workflowHost ? { host: workflowHost } : {}),
 					onHostStep: (hostStep) => {
 						workflowHostSteps.set(hostStep.id, { ...hostStep, ...(hostStep.freshness ? { freshness: { ...hostStep.freshness } } : {}) });
 					},
@@ -7014,24 +6874,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						if (workflowUsageBudget.budget && childParams.async === true) return workflowChildResult(key, buildRequestedModeError(childParams as SubagentParamsLike, "workflow usageBudget does not support async runs.run launches."), childParams, deps.state);
 						const budgetState = usageBudgetState(workflowUsageBudget.budget, sumResultsCost(workflowResults));
 						if (budgetState?.exhausted) return workflowChildResult(key, buildRequestedModeError(childParams as SubagentParamsLike, usageBudgetExceededMessage(budgetState)), childParams, deps.state, { state: "partial", reason: "budget_exhausted" });
-						const childPhase = typeof childParams.phase === "string" && childParams.phase.trim() ? childParams.phase.trim() : undefined;
-						const childLabel = typeof childParams.label === "string" && childParams.label.trim() ? childParams.label.trim() : undefined;
-						recordMissionWorkflowChild(missionBinding, foregroundWorkflowRunId, key, {
-							status: "running",
-							...(typeof childParams.agent === "string" && childParams.agent.trim() ? { agent: childParams.agent.trim() } : {}),
-							...(childLabel ? { label: childLabel } : {}),
-							...(childPhase ? { phase: childPhase } : {}),
-							heartbeat: { status: "running", ...(childPhase ? { phase: childPhase } : {}) },
-						});
 						let preparedChildParams: SubagentParamsLike | undefined;
-						const result = await runMissionWorkflowChild(missionBinding, foregroundWorkflowRunId, key, childPhase, async () => {
-							const childRequest = bindMissionWorkflowChildAsyncLaunch(
-								{ ...prepareWorkflowChildLaunchParams({ workflowDefaults: workflowChildDefaults, childParams: delegatedWorkflowPermit ? { ...childParams, async: false } : childParams, parentWorkflowRunId: foregroundWorkflowRunId, workflowKey: key, ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, outputOverride: childOutputOverrides.get(key), outputClaimPath: childOutputClaimPaths.get(key), options: { missionDetached: detachWorkflowChildMissions, suppressRoutineResultIntercom: chatProgress.mode === "live-card", runFanoutBudget: workflowFanoutBudget, parentDeadlineAt: workflowDeadlineAt, capabilityCeiling: workflowCapabilityCeiling } }), runFanoutAdmitted: admission.admitted },
-								missionBinding,
-								deps.asyncByDefault,
-								undefined,
-								inheritedNestedRoute(deps)?.rootRunId,
-							);
+						const result = await (async () => {
+							const childRequest = { ...prepareWorkflowChildLaunchParams({ workflowDefaults: workflowChildDefaults, childParams: delegatedWorkflowPermit ? { ...childParams, async: false } : childParams, parentWorkflowRunId: foregroundWorkflowRunId, workflowKey: key, ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, outputOverride: childOutputOverrides.get(key), outputClaimPath: childOutputClaimPaths.get(key), options: { suppressRoutineResultIntercom: chatProgress.mode === "live-card", runFanoutBudget: workflowFanoutBudget, parentDeadlineAt: workflowDeadlineAt, capabilityCeiling: workflowCapabilityCeiling } }), runFanoutAdmitted: admission.admitted };
 							preparedChildParams = childRequest;
 							const approval = await approveWorkflowChildLaunch(ctx, () => workflowChildLaunchArgs(foregroundWorkflowRunId, key, childRequest, childParams.agent, ctx.cwd, discoverWorkflowAgents), workflowSignal);
 							if ("refusal" in approval) return buildRequestedModeError(childRequest, approval.refusal);
@@ -7063,11 +6908,6 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 								} catch (error) {
 									console.error("Workflow progress update failed:", error);
 								}
-								recordMissionWorkflowChild(missionBinding, foregroundWorkflowRunId, key, {
-									status: "running",
-									agent: launch.agent,
-									...(launch.sessionFile ? { sessionPath: launch.sessionFile } : {}),
-								});
 							});
 							return execute(randomUUID(), childRequest, workflowSignal, (update) => {
 								const progress = update.details.progress?.[0];
@@ -7082,30 +6922,15 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									}
 								}
 								const progressStatus = progress.status === "completed" ? "completed" : progress.status === "failed" ? "failed" : "running";
-								recordMissionWorkflowChild(missionBinding, foregroundWorkflowRunId, key, {
-									status: progressStatus,
-									heartbeat: { status: progressStatus, ...(childPhase ? { phase: childPhase } : {}) },
-								});
+								return progressStatus;
 							}, ctx, preserveActiveSession, workflowParentModel);
-						});
+						})();
 						workflowResults.push(...result.details.results);
 						for (const childResult of result.details.results) {
 							if (childResult.savedOutputPath) producedChildOutputPaths.add(resolveWorkflowHostOutputClaimPath(childResult.savedOutputPath));
 						}
-						if (result.details.asyncDir && missionBinding) writeMissionAsyncBinding(result.details.asyncDir, missionBinding);
 						const child = workflowChildResult(key, result, preparedChildParams ?? childParams, deps.state);
 						if (child.runId) workflowChildRunIds.set(key, child.runId);
-						const childStatus = missionWorkflowChildStatus(result);
-						recordMissionWorkflowChild(missionBinding, foregroundWorkflowRunId, key, {
-							status: childStatus,
-							...(child.runId ? { runId: child.runId } : {}),
-							...(result.details.results[0]?.agent ? { agent: result.details.results[0].agent } : {}),
-							...(result.details.results[0]?.sessionFile ? { sessionPath: result.details.results[0].sessionFile } : {}),
-							artifactPaths: child.artifactPaths,
-							...(["completed", "failed"].includes(childStatus) ? { completedAt: new Date().toISOString() } : {}),
-							acceptanceStatus: missionAcceptanceStatus(result.details.results),
-							heartbeat: { status: childStatus, ...(childPhase ? { phase: childPhase } : {}) },
-						});
 						return child;
 					},
 					status: async (keyOrRunId, workflowSignal) => workflowChildResult(keyOrRunId, await execute(randomUUID(), { action: "status", id: keyOrRunId }, workflowSignal, undefined, ctx, preserveActiveSession, workflowParentModel)),
@@ -7136,10 +6961,10 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 					fullResultPath: workflowFullResultPath,
 					producedChildOutputPaths,
 				});
-				return attachWorkflowMission(withRunFanoutBudget({
+				return withRunFanoutBudget({
 					content: [{ type: "text", text: displayText }],
 					details: compactOptional<Details>({ mode: "workflow", runId: foregroundWorkflowRunId, results: workflowDetailsResults(workflow.children), ...(workflowPreflight ? { preflight: workflowPreflight } : {}), workflowChildren, totalChildUsage: sumResultsUsage(workflowResults), totalCost: sumResultsCost(workflowResults), usageBudget: usageBudgetState(workflowUsageBudget.budget, sumResultsCost(workflowResults)), workflow: { value: workflow.value, trace: finalPreflightTrace, emits: workflow.emits, console: workflow.console, ...workflowArgsEvidence, ...(workflowResource ? { resource: workflowResource.provenance } : {}), ...(finalPreflightWarnings.length ? { preflightWarnings: finalPreflightWarnings } : {}), receipt }, chatProgress }),
-				}, workflowFanoutBudget));
+				}, workflowFanoutBudget);
 			} catch (error) {
 				const partial = error instanceof WorkflowScriptError ? error.partial : { trace: [], emits: [], console: [], children: [] };
 				const text = workflowFailureMessage(error, foregroundWorkflowRunId, partial.children);
@@ -7168,11 +6993,11 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				const workflowChildren = workflowChildSummary({ parentToolCallId: _id, workflowRunId: foregroundWorkflowRunId, workflowState: "failed", inventoryComplete: true, trace: partial.trace, children: partial.children });
 				const terminalOutcome = workflowFailureTerminalOutcome(error, partial.children, usageBudgetState(workflowUsageBudget.budget, sumResultsCost(workflowResults)));
 				const receipt = terminalWorkflowReceipt(foregroundWorkflowRunId, "failed", partial.children, workflowChildren, terminalOutcome, [...workflowHostSteps.values()], workflowResource?.provenance, workflowArgsDigest);
-				return attachWorkflowMission(withRunFanoutBudget({
+				return withRunFanoutBudget({
 					content: [{ type: "text", text: displayText }],
 					isError: true,
 					details: compactOptional<Details>({ mode: "workflow", runId: foregroundWorkflowRunId, results: workflowDetailsResults(partial.children), ...(workflowPreflight ? { preflight: workflowPreflight } : {}), workflowChildren, totalChildUsage: sumResultsUsage(workflowResults), totalCost: sumResultsCost(workflowResults), usageBudget: usageBudgetState(workflowUsageBudget.budget, sumResultsCost(workflowResults)), workflow: { trace: finalPreflightTrace, emits: partial.emits, console: partial.console, ...(error instanceof WorkflowScriptError && error.errorKind ? { failureKind: error.errorKind } : {}), ...workflowArgsEvidence, ...(workflowResource ? { resource: workflowResource.provenance } : {}), ...(finalPreflightWarnings.length ? { preflightWarnings: finalPreflightWarnings } : {}), receipt }, chatProgress }),
-				}, workflowFanoutBudget));
+				}, workflowFanoutBudget);
 			} finally {
 				workflowProgressClosed = true;
 				for (const runId of blockingWorkflowChildren) deps.state.blockingWorkflowChildren?.delete(runId);
@@ -7360,25 +7185,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				return handleInspectorAction(action as (typeof INSPECTOR_ACTIONS)[number], paramsWithResolvedCwd, {
 					state: deps.state,
 					cwd: requestCwd,
-					...(deps.config.missions ? { missions: deps.config.missions } : {}),
 					...(deps.config.authorityPolicy ? { authorityPolicy: deps.config.authorityPolicy } : {}),
 					plugins: getInspectorPlugins(deps.pi),
 					signal,
-				});
-			}
-			if ((MISSION_ACTIONS as readonly string[]).includes(action)) {
-				if (deps.allowMutatingManagementActions === false && MUTATING_MANAGEMENT_ACTIONS.has(action)) {
-					return {
-						content: [{ type: "text", text: `Action '${action}' is not available from child-safe subagent fanout mode.` }],
-						isError: true,
-						details: { mode: "management", results: [] },
-					};
-				}
-				const currentSessionId = deps.state.currentSessionId ?? ctx.sessionManager.getSessionId() ?? undefined;
-				return handleMissionAction(action as (typeof MISSION_ACTIONS)[number], paramsWithResolvedCwd, {
-					cwd: requestCwd,
-					...(deps.config.missions ? { config: deps.config.missions } : {}),
-					...(currentSessionId ? { currentSessionId } : {}),
 				});
 			}
 			if ((WATCHDOG_TOOL_ACTIONS as readonly string[]).includes(action)) {
@@ -8259,43 +8068,8 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			}, contextPolicy.contextSummary))
 			: undefined;
 
-		let missionBinding: MissionLaunchBinding | undefined;
-		let missionWarning: string | undefined;
-		const explicitMission = effectiveParams.missionId !== undefined || effectiveParams.mission !== undefined;
-		try {
-			missionBinding = prepareMissionLaunch({
-				params: effectiveParams,
-				projectRoot: effectiveCwd,
-				...(deps.config.missions ? { config: deps.config.missions } : {}),
-				ownerSessionId: requestSessionId,
-			});
-		} catch (error) {
-			if (explicitMission) {
-				activeAsyncCapacity?.rollback();
-				return toExecutionErrorResult(effectiveParams, error, contextPolicy.contextSummary);
-			}
-			missionWarning = `Mission tracking unavailable: ${error instanceof Error ? error.message : String(error)}`;
-		}
-
 		const withForkFolder = (result: AgentToolResult<Details>): AgentToolResult<Details> =>
 			forkSessionsDir && contextPolicy.usesFork ? { ...result, details: { ...result.details, forkSessionsDir } } : result;
-		const attachMission = (result: AgentToolResult<Details>): AgentToolResult<Details> => {
-			if (!missionBinding) return missionWarning ? { ...result, details: { ...result.details, missionWarning } } : result;
-			try {
-				return attachMissionToLaunchResult({ binding: delegatedExecution ? { ...missionBinding, announceInContent: false } : missionBinding, result });
-			} catch (error) {
-				const warning = `Mission tracking unavailable after launch: ${error instanceof Error ? error.message : String(error)}`;
-				if (explicitMission) {
-					return {
-						...result,
-						isError: true,
-						content: [...result.content, { type: "text", text: warning }],
-						details: { ...result.details, missionWarning: warning },
-					};
-				}
-				return { ...result, details: { ...result.details, missionWarning: warning } };
-			}
-		};
 
 		const reservation = reserveSpawnBudget(
 			deps.state,
@@ -8305,7 +8079,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 		);
 		if (reservation.error) {
 			activeAsyncCapacity?.rollback();
-			return attachMission(spawnBudgetErrorResult(reservation.error, foregroundMode));
+			return spawnBudgetErrorResult(reservation.error, foregroundMode);
 		}
 
 		const execData: ExecutionContextData = omitUndefinedProperties({
@@ -8534,7 +8308,7 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			const asyncResult = await runAsyncPath(execData, deps);
 			if (asyncResult) {
 				asyncLaunchFailed = asyncResult.isError === true;
-				return attachMission(withRunFanoutBudget(withForkFolder(withResolvedContext(asyncResult, contextPolicy.contextSummary)), runFanoutBudget));
+				return withRunFanoutBudget(withForkFolder(withResolvedContext(asyncResult, contextPolicy.contextSummary)), runFanoutBudget);
 			}
 			if (foregroundControl) {
 				writeNestedForegroundEvent("subagent.nested.started");
@@ -8544,13 +8318,13 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 			if (hasSingle) {
 				const result = await runSinglePath(execData, deps);
 				writeNestedForegroundEvent("subagent.nested.completed", result);
-				return attachMission(withRunFanoutBudget(withForkFolder(withResolvedContext(result, contextPolicy.contextSummary)), runFanoutBudget, { annotateContent: runFanoutAnnotateContent }));
+				return withRunFanoutBudget(withForkFolder(withResolvedContext(result, contextPolicy.contextSummary)), runFanoutBudget, { annotateContent: runFanoutAnnotateContent });
 			}
 		} catch (error) {
 			asyncLaunchFailed = effectiveAsync;
 			const errorResult = toExecutionErrorResult(effectiveParams, error, contextPolicy.contextSummary);
 			if (nestedForegroundStarted) writeNestedForegroundEvent("subagent.nested.completed", errorResult);
-			return attachMission(errorResult);
+			return errorResult;
 		} finally {
 			if (effectiveAsync && (asyncLaunchFailed || (activeAsyncCapacity && !activeAsyncCapacity.owner.runnerStartedAt))) deps.state.liveAsyncSessionRoots?.delete(asyncRunId);
 			if (activeAsyncCapacity && !activeAsyncCapacity.owner.runnerStartedAt) activeAsyncCapacity.rollback();

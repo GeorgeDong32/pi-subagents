@@ -7,7 +7,7 @@ import { defined, registerFronts, scriptPath, type Front, type FrontDeps } from 
 // Rarely used tool families: not declared to the model until tool_search loads them.
 export const SUBAGENTS_NAMESPACE: ToolNamespace = {
 	name: "subagents",
-	description: "pi-subagents: schedules, missions, worktrees and lanes, agent files, watchdog, panes, spawn budget, child commands",
+	description: "pi-subagents: schedules, worktrees and lanes, agent files, watchdog, panes, spawn budget, child commands",
 };
 
 const FLAT: Record<string, TSchema> = SubagentFlatParams.properties;
@@ -40,7 +40,7 @@ const SCHEDULE: Family = {
 	feature: "schedules",
 	description: "Run a workflow script on a schedule. create needs a script (script, file, or with neither this reply's ```js workflow block) and one trigger: at alone (once), every alone (repeats), or every \"day\" or \"week\" with at \"HH:mm\" and timezone (\"week\" also needs on). Then list, show, history, pause, resume, run, run-due or delete by id.",
 	actions: opActions("schedule.", ["create", "list", "show", "history", "pause", "resume", "run", "run-due", "delete"]),
-	properties: fields(["id", "name", "script", "file", "args", "cwd", "at", "every", "on", "timezone", "catchUp", "overlap", "sessionOnly", "quiet", "missionId", "baseRef", "timeoutMs"], {
+	properties: fields(["id", "name", "script", "file", "args", "cwd", "at", "every", "on", "timezone", "catchUp", "overlap", "sessionOnly", "quiet", "baseRef", "timeoutMs"], {
 		id: optionalString("Schedule id."),
 		script: optionalString("Workflow script source."),
 		file: optionalString("Workflow script path."),
@@ -49,7 +49,6 @@ const SCHEDULE: Family = {
 		every: optionalString("\"30m\", \"6h\", \"2d\", \"2w\"; or \"day\"/\"week\" with at and timezone."),
 		on: Type.Optional(Type.Array(Type.String({ enum: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }), { minItems: 1, description: "Days, for every \"week\" only." })),
 		timezone: optionalString("\"UTC\" or an IANA name such as \"Europe/Berlin\"; for every \"day\"/\"week\" only."),
-		missionId: optionalString("Mission to attach each run to."),
 		baseRef: optionalString("Git ref that worktree children start from, such as HEAD or refs/heads/main."),
 		timeoutMs: Type.Optional(Type.Integer({ minimum: 1, description: "Deadline for each run." })),
 	}),
@@ -58,22 +57,6 @@ const SCHEDULE: Family = {
 		action,
 		workflow: typeof file === "string" ? scriptPath(file) : action === "schedule.create" && script === undefined ? true : undefined,
 		workflowScript: script,
-	}),
-};
-
-const MISSION: Family = {
-	name: "subagent_mission",
-	feature: "missions",
-	description: "Track a goal across runs: create with mission {title}; list; show, update (missionUpdate), resolve-decision (id, summary), attach-run (runId) or close by missionId.",
-	actions: opActions("mission.", ["create", "list", "show", "update", "resolve-decision", "attach-run", "close"]),
-	properties: fields(["missionId", "mission", "missionUpdate", "missionStatus", "missionScope", "id", "runId", "runMode", "runStatus", "agent", "summary", "cwd"], {
-		cwd,
-		missionId: optionalString("Mission id."),
-		mission: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "create: {title, objective?, labels?}." })),
-		missionUpdate: Type.Optional(Type.Unsafe({ type: "object", additionalProperties: true, description: "Mission patch." })),
-		id: optionalString("resolve-decision: the decision's id."),
-		runId: optionalString("Run id to attach."),
-		summary: optionalString("resolve-decision: the answer. close: a closing note."),
 	}),
 };
 
@@ -161,7 +144,7 @@ const DISMISS: Family = {
 	call: ({ ids }, action) => ({ action, id: ids }),
 };
 
-const FAMILIES: readonly Family[] = [SCHEDULE, MISSION, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS];
+const FAMILIES: readonly Family[] = [SCHEDULE, LANE, WORKTREE, AGENT_EDIT, REFINE, WATCHDOG, INSPECTOR, PROJECT, SPAWN_BUDGET, CHILD_COMMAND, DISMISS];
 
 function front(family: Family): Front {
 	const opValues = Object.keys(family.actions);

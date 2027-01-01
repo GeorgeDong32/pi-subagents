@@ -18,10 +18,6 @@ export const SUBAGENT_FEATURES = {
 		actions: ["inspector.open", "inspector.command", "inspector.status", "inspector.close", "project.open", "project.status", "project.close"],
 		params: ["focus"],
 	},
-	missions: {
-		actions: ["mission.create", "mission.list", "mission.show", "mission.update", "mission.resolve-decision", "mission.attach-run", "mission.close"],
-		params: ["mission", "missionUpdate", "missionStatus", "missionScope", "missionId", "runMode", "runStatus", "summary"],
-	},
 	"lane-management": {
 		actions: ["lane.status", "lane.recordMerge", "lane.recordSupersession", "worktree.discard", "worktree.cleanup"],
 		params: ["handoffPath", "laneId", "merge", "supersession", "repo", "planId"],

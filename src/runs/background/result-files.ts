@@ -3,18 +3,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { withFileLease } from "../../shared/file-lease.ts";
-import { MISSION_BINDING_FILE } from "../../missions/lifecycle.ts";
 import { encodeIndexSegment, indexSegmentAliases, MAX_INDEX_SEGMENT_BYTES } from "./index-segment.ts";
 
 const RESULT_INDEX_VERSION = 1;
 const RESULT_INDEX_DIR = "result-index";
 const SESSION_INDEX_DIR = "sessions";
 const RUN_INDEX_DIR = "runs";
-const OBSERVER_INDEX_DIR = "observers";
 const TOOL_CALL_INDEX_DIR = "tool-calls";
 const RESULT_PENDING_DIR = "result-pending";
 const RESULT_LEASE_DIR = "result-leases";
-const MISSION_OBSERVER = "mission";
 const JSON_EXTENSION = ".json";
 const MAX_JSON_FILE_STEM_BYTES = MAX_INDEX_SEGMENT_BYTES - Buffer.byteLength(JSON_EXTENSION, "utf-8");
 
@@ -95,19 +92,6 @@ function firstExistingResultFile(paths: string[]): string | undefined {
 	return undefined;
 }
 
-function observerIndexDir(resultsDir: string, observer: string): string {
-	return path.join(resultsDir, RESULT_INDEX_DIR, OBSERVER_INDEX_DIR, observer);
-}
-
-function observerIndexPath(resultsDir: string, observer: string, runId: string): string {
-	return path.join(observerIndexDir(resultsDir, observer), encodedJsonFileName(runId));
-}
-
-/** Present from publication until an observer acknowledges the payload it handled. */
-export function missionObserverIndexPath(resultsDir: string, runId: string): string {
-	return observerIndexPath(resultsDir, MISSION_OBSERVER, runId);
-}
-
 function toolCallIndexDir(resultsDir: string, toolCallId: string): string {
 	return path.join(resultsDir, RESULT_INDEX_DIR, TOOL_CALL_INDEX_DIR, encodeIndexSegment(toolCallId));
 }
@@ -159,13 +143,6 @@ export function writeResultIndexForData(resultPath: string, data: Record<string,
 		if (toolCallId) writeAtomicJson(toolCallIndexPath(resultsDir, toolCallId, runId), entry);
 	} catch (error) {
 		console.error(`Failed to write async result tool-call index for '${resultPath}':`, error);
-	}
-	try {
-		if (entry.asyncDir && fs.existsSync(path.join(entry.asyncDir, MISSION_BINDING_FILE))) {
-			writeAtomicJson(observerIndexPath(resultsDir, MISSION_OBSERVER, runId), entry);
-		}
-	} catch (error) {
-		console.error(`Failed to write async result observer index for '${resultPath}':`, error);
 	}
 }
 
@@ -229,20 +206,6 @@ export function removeResultIndex(resultsDir: string, sessionId: string | undefi
 		} catch {
 			// Index cleanup must not affect result delivery.
 		}
-	}
-	try {
-		fs.rmSync(observerIndexPath(resultsDir, MISSION_OBSERVER, runId), { force: true });
-	} catch {
-		// Index cleanup must not affect result delivery.
-	}
-}
-
-export function removeMissionObserverIndex(resultsDir: string, runId: string | undefined): void {
-	if (!runId) return;
-	try {
-		fs.rmSync(observerIndexPath(resultsDir, MISSION_OBSERVER, runId), { force: true });
-	} catch {
-		// Observer index cleanup must not affect result delivery.
 	}
 }
 
@@ -329,18 +292,6 @@ export function retireResultSnapshot(publicPath: string, read: ResultSnapshot, p
 		removeResultIndex(resultsDir, read.sessionId, read.runId, read.toolCallId);
 		if (removalFailure) throw removalFailure.error;
 		return "retired";
-	}, leaseWaitMs);
-}
-
-/** Removes the mission observer index for the payload an observer handled, unless a newer payload replaced it. */
-export function acknowledgeMissionObserverSnapshot(publicPath: string, read: ResultSnapshot, leaseWaitMs?: number): "acknowledged" | "replaced" {
-	const resultsDir = path.dirname(publicPath);
-	// With no index there is nothing to remove; skipping keeps the lease off runs without a mission.
-	if (!fs.existsSync(observerIndexPath(resultsDir, MISSION_OBSERVER, read.runId))) return "acknowledged";
-	return withResultRunLease(resultsDir, read.runId, () => {
-		if (resultSnapshotReplaced(publicPath, read)) return "replaced";
-		removeMissionObserverIndex(resultsDir, read.runId);
-		return "acknowledged";
 	}, leaseWaitMs);
 }
 
@@ -462,18 +413,6 @@ export function resultPayloadPathForSessionRun(resultsDir: string, sessionId: st
 		?? pendingResultLocationForSessionRun(resultsDir, sessionId, runId)?.path;
 }
 
-export function resultPayloadPathForMissionObserverRun(resultsDir: string, runId: string): string | undefined {
-	try {
-		const entry = parseResultIndexEntry(JSON.parse(fs.readFileSync(observerIndexPath(resultsDir, MISSION_OBSERVER, runId), "utf-8")));
-		if (!entry || entry.runId !== runId) return undefined;
-		return resultPayloadLocationFromIndex(resultsDir, entry)?.path;
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code !== "ENOENT" && code !== "ENOTDIR" && !isUnaddressableResultCandidate(error)) console.error(`Ignoring invalid async result observer index for '${runId}':`, error);
-		return undefined;
-	}
-}
-
 export function resultPayloadPathForIndexedRun(resultsDir: string, runId: string): string | undefined {
 	const entryPath = runIndexPath(resultsDir, runId);
 	try {
@@ -585,14 +524,6 @@ export function resultFilesForToolCall(resultsDir: string, toolCallId: string): 
 
 export function resultCandidateFilesForToolCall(resultsDir: string, toolCallId: string): string[] {
 	return resultFilesFromIndexDir(resultsDir, toolCallIndexDir(resultsDir, toolCallId), true);
-}
-
-export function missionObserverResultFiles(resultsDir: string): string[] {
-	return resultFilesFromIndexDir(resultsDir, observerIndexDir(resultsDir, MISSION_OBSERVER));
-}
-
-export function missionObserverResultCandidateFiles(resultsDir: string): string[] {
-	return resultFilesFromIndexDir(resultsDir, observerIndexDir(resultsDir, MISSION_OBSERVER), true);
 }
 
 export function cleanupResultIndexes(resultsDir: string, now = Date.now(), maxAgeMs = 24 * 60 * 60 * 1000): number {

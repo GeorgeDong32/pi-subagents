@@ -6,9 +6,6 @@ import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import type { AsyncStatus } from "../../shared/types.ts";
-import { readMissionBinding, type MissionLaunchBinding } from "../../missions/lifecycle.ts";
-import { MissionNotFoundError, readMission } from "../../missions/store.ts";
-import type { MissionStatus } from "../../missions/types.ts";
 import { projectWorkflowKeyRevival, REVIVAL_LINK_FILE, REVIVAL_ORIGIN_FILE } from "../../workflows/workflow-revival.ts";
 import { ACTIVE_RUN_INDEX_DIR } from "./active-run-index.ts";
 import { encodeIndexSegment } from "./index-segment.ts";
@@ -34,8 +31,6 @@ const RUN_TOMBSTONE_MARKERS_DIR = "async-retention-run-tombstones";
 const LOCK_STALE_MS = 24 * 60 * 60 * 1000;
 const RUN_MODES = new Set<AsyncStatus["mode"]>(["single", "parallel", "chain", "workflow"]);
 const TERMINAL_STATES = new Set<AsyncStatus["state"]>(["complete", "failed", "stopped", "rejected"]);
-// Mirrors TERMINAL_MISSION_STATUSES in src/missions/store.ts, which keeps it private.
-const TERMINAL_MISSION_STATUSES = new Set<MissionStatus>(["completed", "failed", "cancelled"]);
 const RESULT_TIMESTAMP_FIELDS = ["endedAt", "completedAt", "createdAt", "writtenAt", "expiresAt", "timestamp"] as const;
 
 interface RetentionCursor {
@@ -217,29 +212,6 @@ function activeMarkerExists(asyncDirRoot: string, runId: string): boolean {
 	return fs.existsSync(path.join(asyncDirRoot, ACTIVE_RUN_INDEX_DIR, runId));
 }
 
-function missionObserverIndexExists(resultsDir: string, runId: string): boolean {
-	return fs.existsSync(path.join(resultsDir, "result-index", "observers", "mission", `${encodeIndexSegment(runId)}.json`));
-}
-
-// The retention window doubles as a terminal mission's grace period. Unreadable references and
-// pending syncs are kept because the watcher needs the run's binding to retry.
-function missionReferenceBlocksReclaim(runDir: string, resultsDir: string, runId: string): boolean {
-	if (missionObserverIndexExists(resultsDir, runId)) return true;
-	let binding: MissionLaunchBinding | undefined;
-	try {
-		binding = readMissionBinding(runDir);
-	} catch {
-		return true;
-	}
-	if (!binding) return false;
-	try {
-		const mission = readMission(binding.location, binding.missionId);
-		return !TERMINAL_MISSION_STATUSES.has(mission.status);
-	} catch (error) {
-		return !(error instanceof MissionNotFoundError);
-	}
-}
-
 type ReferenceInput = { asyncDirRoot: string; cutoff: number; resumableCutoff: number; protectedRunIds: ReadonlySet<string>; waitRunIds: ReadonlySet<string> };
 
 // A run is kept by its own state: live, waited on, recent, resumable, or unreadable. A missing run keeps nothing.
@@ -369,7 +341,6 @@ function runSkipReason(input: {
 	if (!TERMINAL_STATES.has(status.state)) return "non-terminal";
 	if (workflowReferenceBlocksReclaim(input, runDir, status)) return "workflow-reference";
 	if (hasNestedReferences(status)) return "nested-reference";
-	if (missionReferenceBlocksReclaim(runDir, input.resultsDir, status.runId)) return "mission-reference";
 	if (hasUnresolvedRunHandoff(runDir, status)) return "handoff-reference";
 	const timestamp = statusTimestamp(status, runDir);
 	// Unknown ages stay protected.
@@ -577,7 +548,6 @@ function resultSkipReason(input: {
 	if (input.waitRunIds.has(runId)) return "wait-reference";
 	if (activeMarkerExists(input.asyncDirRoot, runId)) return "active-index";
 	if (fs.existsSync(path.join(input.asyncDirRoot, runId))) return "run-present";
-	if (missionObserverIndexExists(input.resultsDir, runId)) return "mission-reference";
 	// The run dir is gone here, so a workflow's own result is an orphan; a child's result waits for its workflow's folder.
 	if (typeof input.data.parentWorkflowRunId === "string" ? workflowKeepsChildren(input.asyncDirRoot, input.data.parentWorkflowRunId) : typeof input.data.workflowKey === "string") return "workflow-reference";
 	if (hasUnresolvedResultHandoff(input.data)) return "handoff-reference";

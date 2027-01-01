@@ -12,8 +12,6 @@ export interface HerdrInspectorBinding {
 	runId: string;
 	asyncDir: string;
 	childIndex?: number;
-	missionId?: string;
-	missionPath?: string;
 	paneId: string;
 	openedAt: string;
 	lastFocusedAt?: string;
@@ -119,7 +117,6 @@ export async function openHerdrInspector(
 		runId: context.target.runId,
 		asyncDir: context.target.asyncDir,
 		...(context.target.index === undefined ? {} : { childIndex: context.target.index }),
-		...(launch.mission ? { missionId: launch.mission.id, missionPath: launch.mission.path } : {}),
 		paneId: id,
 		openedAt: now,
 		...(params.focus === true ? { lastFocusedAt: now } : {}),
