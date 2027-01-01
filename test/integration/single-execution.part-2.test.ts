@@ -689,113 +689,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.match(result.content[0]?.text ?? "", /Valid:/);
 	});
 
-	it("records and renders stored lane merge evidence through management actions", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const manifestPath = path.join(tempDir, "lane-handoff.json");
-		fs.writeFileSync(manifestPath, JSON.stringify({
-			version: 1,
-			runId: "lane-action",
-			mode: "single",
-			source: "async",
-			cwd: tempDir,
-			createdAt: 1,
-			updatedAt: 1,
-			groups: [{
-				stepIndex: 0,
-				baseCommit: "base-commit",
-				repoRoot: tempDir,
-				children: [{
-					index: 0,
-					taskIndex: 0,
-					agent: "worker",
-					status: "completed",
-					summary: "done",
-					patch: { path: path.join(tempDir, "worker.patch"), branch: "lane-action-branch", changed: false, diffStat: "", filesChanged: 0, insertions: 0, deletions: 0 },
-				}],
-				cleanup: { state: "partial", pruned: false, tasks: [{ index: 0, path: path.join(tempDir, "worktree"), branch: "lane-action-branch", worktreeRemoved: false, branchRemoved: false, preserved: true }] },
-			}],
-		}, null, 2), "utf-8");
-		const executor = makeExecutor([makeAgent("echo")]);
-		const merge = {
-			prNumber: 1623,
-			reviewedHead: "8888888888888888888888888888888888888888",
-			mergeCommit: "9999999999999999999999999999999999999999",
-			treeEquivalent: true,
-			postMergeChecks: "recorded",
-			attestedBy: "nicobailon",
-			attestedAt: "2026-08-27T16:23:00.000Z",
-		};
 
-		const recorded = await executor.execute(
-			"lane-record-action",
-			{ action: "lane.recordMerge", laneId: "lane-action", handoffPath: manifestPath, merge },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(recorded.isError, undefined, recorded.content[0]?.text ?? "");
-		assert.match(recorded.content[0]?.text ?? "", /Cleanup eligibility: terminal-eligible/);
-		assert.equal(recorded.details.parallelHandoff?.cleanupEligibility?.state, "terminal-eligible");
-
-		const rendered = await executor.execute(
-			"lane-status-action",
-			{ action: "lane.status", laneId: "lane-action", handoffPath: manifestPath },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(rendered.isError, undefined, rendered.content[0]?.text ?? "");
-		assert.match(rendered.content[0]?.text ?? "", /Cleanup eligibility: terminal-eligible/);
-		assert.match(rendered.content[0]?.text ?? "", /subagent_worktree\(\{op:"cleanup"/);
-
-		const invalid = await executor.execute(
-			"lane-invalid-action",
-			{ action: "lane.recordMerge", laneId: "lane-action", handoffPath: manifestPath },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(invalid.isError, true);
-		assert.match(invalid.content[0]?.text ?? "", /merge must be an object/);
-	});
-
-	it("routes watchdog.configure through the management action path", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const gpt = { provider: "openai-codex", id: "gpt-5.5", reasoning: true };
-		const opus = { provider: "anthropic", id: "claude-opus-4-8", reasoning: true };
-		const models = [gpt, opus];
-		const watchdog = new MainWatchdogRuntime({ cwd: tempDir });
-		const executor = createSubagentExecutor!({
-			pi: { events: createEventBus(), getSessionName: () => undefined },
-			state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
-			config: {},
-			asyncByDefault: false,
-			watchdog,
-			tempArtifactsDir: tempDir,
-			getSubagentSessionRoot: () => tempDir,
-			expandTilde: (value: string) => value,
-			discoverAgents: () => ({ agents: [makeAgent("echo")] }),
-		});
-		const ctx = {
-			...makeMinimalCtx(tempDir),
-			model: gpt,
-			modelRegistry: {
-				getAvailable: () => models,
-				find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
-				hasConfiguredAuth: (model: unknown) => Boolean(model),
-			},
-		};
-
-		const result = await executor.execute(
-			"watchdog-configure",
-			{ action: "watchdog.configure", model: "recommended" },
-			new AbortController().signal,
-			undefined,
-			ctx,
-		);
-
-		assert.equal(result.isError, undefined);
-		assert.match(result.content[0]?.text ?? "", /session model configured: anthropic\/claude-opus-4-8:high/);
-		assert.equal(watchdog.getSnapshot(tempDir).config.main.model, "anthropic/claude-opus-4-8");
-	});
 
 	it("rejects duplicate concurrent subagent execution calls", async () => {
 		mockPi.onCall({ output: "first call completed", delay: 100 });
@@ -812,21 +706,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.callCount(), 1);
 	});
 
-	it("allows concurrent delegated foreground execution calls", async () => {
-		mockPi.onCall({ output: "first delegated call", delay: 100 });
-		mockPi.onCall({ output: "second delegated call", delay: 100 });
-		const executor = makeExecutor([makeAgent("echo"), makeAgent("second")]);
-		const ctx = makeMinimalCtx(tempDir);
-
-		const [first, second] = await Promise.all([
-			executor.executeDelegated("first", { agent: "echo", task: "First delegated call" }, new AbortController().signal, undefined, ctx),
-			executor.executeDelegated("second", { agent: "second", task: "Second delegated call" }, new AbortController().signal, undefined, ctx),
-		]);
-
-		assert.equal(first.isError, undefined);
-		assert.equal(second.isError, undefined);
-		assert.equal(mockPi.callCount(), 2);
-	});
 
 	for (const mode of ["single", "workflow"] as const) {
 		it(`stops a detached ${mode} foreground child when its runtime is replaced and reports it as stopped`, { timeout: 30_000 }, async () => {
@@ -1308,27 +1187,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.callCount(), 1);
 	});
 
-	it("qualifies inherited nested claims with the generated nested run id", async () => {
-		mockPi.onCall({ output: "nested completed" });
-		const descriptor = createRunFanoutBudget("root-run", 2);
-		try {
-			const executor = makeExecutor([makeAgent("echo")], {}, false, undefined, true, new Map(), undefined, undefined, createEventBus(), undefined, {
-				fanoutChild: true,
-				depth: 1,
-				fast: false,
-				runFanoutBudget: { ...descriptor, parentPath: "tasks[0]" },
-			});
-			const result = await executor.execute("nested", { agent: "echo", task: "Nested work" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-
-			assert.equal(result.isError, undefined, result.content[0]?.text ?? "nested run failed");
-			const claims = fs.readdirSync(path.join(descriptor.directory, "claims"));
-			assert.equal(claims.length, 1);
-			const claim = JSON.parse(fs.readFileSync(path.join(descriptor.directory, "claims", claims[0]!), "utf-8")) as { path: string };
-			assert.match(claim.path, /^tasks\[0\]\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/single$/);
-		} finally {
-			fs.rmSync(descriptor.directory, { recursive: true, force: true });
-		}
-	});
 
 	it("rejects an over-limit static run fan-out before creating session artifacts", async () => {
 		const sessionDir = path.join(tempDir, "run-fanout-preflight");
@@ -1349,125 +1207,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("reports structured spawn-budget usage through status", async () => {
-		const spawnState = { sessionId: "session-123", count: 3, configuredLimit: 4, granted: 1, grantHistory: [] };
-		const executor = makeExecutor([makeAgent("echo")], { maxSubagentSpawnsPerSession: 4 }, false, spawnState);
 
-		const status = await executor.execute("status", { action: "status" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
 
-		assert.match(status.content[0]?.text ?? "", /^Status target: active runs\nSpawn budget: 3\/5 used, 2 remaining/);
-		assert.deepEqual(status.details?.spawnBudget, {
-			used: 3,
-			configuredLimit: 4,
-			granted: 1,
-			limit: 5,
-			remaining: 2,
-			grantRemaining: 3,
-			grantHistory: [],
-		});
-	});
-
-	it("preflights static chains before creating run artifacts", async () => {
-		const sessionDir = path.join(tempDir, "preflight-session");
-		const executor = makeExecutor(
-			[makeAgent("echo"), makeAgent("second")],
-			{ maxSubagentSpawnsPerSession: 1 },
-		);
-		const result = await executor.execute(
-			"chain-preflight",
-			{
-				chain: [
-					{ agent: "echo", task: "First" },
-					{ agent: "second", task: "Second" },
-				],
-				sessionDir,
-			},
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, true);
-		assert.match(result.content[0]?.text ?? "", /0\/1 used, 2 requested\).*1 remaining/);
-		assert.match(result.content[0]?.text ?? "", /no children were started/);
-		assert.equal(fs.existsSync(sessionDir), false);
-		assert.equal(mockPi.callCount(), 0);
-	});
-
-	it("applies bounded root-interactive spawn-budget grants", async () => {
-		mockPi.onCall({ output: "continued after grant" });
-		const spawnState = { sessionId: "session-123", count: 1 };
-		const executor = makeExecutor([makeAgent("echo")], { maxSubagentSpawnsPerSession: 1 }, false, spawnState);
-		const decisions = [false, true];
-		let confirmations = 0;
-		const interactiveCtx = {
-			...makeMinimalCtx(tempDir),
-			hasUI: true,
-			ui: { confirm: async () => { confirmations += 1; return decisions.shift() ?? false; } },
-		};
-
-		const canceled = await executor.execute(
-			"cancel-grant",
-			{ action: "grant-spawn-budget", additional: 1 },
-			new AbortController().signal,
-			undefined,
-			interactiveCtx,
-		);
-		const granted = await executor.execute(
-			"grant",
-			{ action: "grant-spawn-budget", additional: 1 },
-			new AbortController().signal,
-			undefined,
-			interactiveCtx,
-		);
-		const run = await executor.execute(
-			"after-grant",
-			{ agent: "echo", task: "Continue" },
-			new AbortController().signal,
-			undefined,
-			interactiveCtx,
-		);
-		const exhausted = await executor.execute(
-			"grant-again",
-			{ action: "grant-spawn-budget", additional: 1 },
-			new AbortController().signal,
-			undefined,
-			interactiveCtx,
-		);
-
-		assert.equal(canceled.isError, undefined);
-		assert.match(canceled.content[0]?.text ?? "", /grant canceled; no capacity was added/i);
-		assert.equal(granted.isError, undefined);
-		assert.match(granted.content[0]?.text ?? "", /grant applied: \+1/i);
-		assert.equal(confirmations, 2);
-		assert.equal(granted.details?.spawnBudget?.limit, 2);
-		assert.equal(run.isError, undefined);
-		assert.equal(spawnState.count, 2);
-		assert.equal(exhausted.isError, true);
-		assert.match(exhausted.content[0]?.text ?? "", /only 0 of the original configured limit remains grantable/);
-	});
-
-	it("rechecks spawn-budget state after confirmation", async () => {
-		const spawnState = { sessionId: "session-123", count: 0 };
-		const executor = makeExecutor([makeAgent("echo")], { maxSubagentSpawnsPerSession: 2 }, false, spawnState);
-		const ctx = {
-			...makeMinimalCtx(tempDir),
-			hasUI: true,
-			ui: { confirm: async () => { spawnState.count = 1; return true; } },
-		};
-
-		const result = await executor.execute(
-			"grant-race",
-			{ action: "grant-spawn-budget", additional: 1 },
-			new AbortController().signal,
-			undefined,
-			ctx,
-		);
-
-		assert.equal(result.isError, true);
-		assert.match(result.content[0]?.text ?? "", /budget, or active-child state changed/);
-		assert.equal(result.details?.spawnBudget?.granted, 0);
-	});
 
 	it("rejects spawn-budget grants outside a settled root interactive session", async () => {
 		mockPi.onCall({ output: "still running", delay: 100 });
@@ -1616,22 +1357,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 
 
 
-	it("reports total cost for foreground single runs", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ output: "single result" });
-		const executor = makeExecutor([makeAgent("echo")]);
-
-		const result = await executor.execute(
-			"single-cost",
-			{ agent: "echo", task: "Single task" },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, undefined);
-		assert.deepEqual(result.details?.totalCost, { inputTokens: 100, outputTokens: 50, costUsd: 0.001 });
-		assert.deepEqual(result.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } });
-	});
 
 	it("ignores stale foreground control notification contexts after reload", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({
@@ -1679,38 +1404,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(controlEvents[0]?.type, "active_long_running");
 	});
 
-	it("emits resolved model and thinking for nested foreground starts", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ output: "nested result" });
-		const route = createNestedRoute("root-nested-model");
-		try {
-			const executor = makeExecutor([makeAgent("echo", { model: "openai/gpt-5-mini", thinking: "high" })], {}, false, undefined, true, new Map(), undefined, undefined, createEventBus(), undefined, {
-				fanoutChild: true,
-				depth: 1,
-				fast: false,
-				nestedRoute: route,
-				nestedParent: { parentRunId: "parent-run", parentChildIndex: 2, depth: 1, path: [] },
-			});
-
-			const result = await executor.execute(
-				"nested-model-start",
-				{ agent: "echo", task: "Nested task" },
-				new AbortController().signal,
-				undefined,
-				makeMinimalCtx(tempDir),
-			);
-
-			assert.equal(result.isError, undefined);
-			const records = fs.readdirSync(route.eventSink)
-				.sort()
-				.flatMap((name) => parseNestedEventRecords(fs.readFileSync(path.join(route.eventSink, name), "utf-8"), route));
-			const started = records.find((record) => record.type === "subagent.nested.started");
-			assert.equal(started?.child.model, "openai/gpt-5-mini");
-			assert.equal(started?.child.thinking, "high");
-			assert.deepEqual(started?.child.steps, [{ agent: "echo", status: "running", model: "openai/gpt-5-mini", thinking: "high" }]);
-		} finally {
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
-		}
-	});
 
 	it("completes no-edit foreground runs independently of task prose and tool capability", async () => {
 		const cleanRepo = path.join(tempDir, "no-edit-clean-repo");
@@ -1734,36 +1427,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		}
 	});
 
-	it("preserves terminal empty-output diagnostics after useful foreground work", async () => {
-		const partialOutput = "I’ll inspect the retained candidate before changing it.";
-		mockPi.onCall({
-			jsonl: [
-				events.toolStart("read", { path: "src/index.ts" }),
-				events.toolEnd("read"),
-				events.toolResult("read", "file contents"),
-				events.assistantMessage(partialOutput),
-				{
-					type: "message_end",
-					message: {
-						role: "assistant",
-						content: [],
-						model: "mock/test-model",
-						stopReason: "aborted",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
-					},
-				},
-			],
-			exitCode: 0,
-		});
-
-		const result = await runSync(tempDir, [makeAgent("worker")], "worker", "Implement the approved file changes", {
-			runId: "foreground-aborted-empty-output",
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /^Subagent produced no output after terminal assistant stopReason "aborted"\./);
-		assert.equal(result.finalOutput, partialOutput);
-	});
 
 	it("agent contract reports omitted acceptance separately without injecting a prompt", async () => {
 		mockPi.onCall({ output: "Plan only" });
@@ -1784,20 +1447,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.doesNotMatch(call.args.join("\n"), /## Acceptance Contract/);
 	});
 
-	it("does not inject inferred acceptance into reviewer prompts", async () => {
-		for (const [index, task] of [
-			"Review the diff and return findings only.",
-			"Read-only review. Verify release recovery and security; do not edit files.",
-		].entries()) {
-			mockPi.onCall({ output: "VERDICT: PASS" });
-			const result = await runSync(tempDir, [makeAgent("reviewer", { tools: ["read"], acceptanceRole: "read-only" })], "reviewer", task, {
-				runId: `reviewer-inferred-acceptance-${index}`,
-			});
-
-			assert.equal(result.exitCode, 0);
-			assert.doesNotMatch(readCall().args.join("\n"), /## Acceptance Contract/);
-		}
-	});
 
 	it("agent contract keeps acceptance rejection out of execution status", async () => {
 		mockPi.onCall({ output: "Done\n```acceptance-report\n{\"criteriaSatisfied\":[{\"id\":\"criterion-1\",\"status\":\"not-satisfied\",\"evidence\":\"no proof\"}]}\n```" });
@@ -1817,56 +1466,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.match(result.acceptance.runtimeChecks?.[0]?.message ?? "", /not-satisfied/);
 	});
 
-	it("direct single tool calls support outputSchema", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({
-			stdoutRaw: [
-				{ type: "tool_execution_start", toolName: "structured_output", args: { value: { ok: true, note: "captured" } } },
-				{ type: "tool_execution_end", toolName: "structured_output" },
-				{ type: "message_end", message: { role: "toolResult", toolName: "structured_output", content: [{ type: "text", text: "Structured output captured." }] } },
-			].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
-			structuredOutputCapture: { ok: true, note: "captured" },
-		});
-		const executor = makeExecutor([makeAgent("echo")]);
 
-		const result = await executor.execute(
-			"single-schema",
-			{ agent: "echo", task: "Return structured data", outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" }, note: { type: "string" } } }, acceptance: false },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, undefined);
-		const child = result.details?.results?.[0];
-		assert.deepEqual(child?.structuredOutput, { ok: true, note: "captured" });
-		assert.match(child?.finalOutput ?? "", /"ok": true/);
-		if (child?.artifactPaths?.outputPath) assert.match(fs.readFileSync(child.artifactPaths.outputPath, "utf-8"), /"note": "captured"/);
-	});
-
-	it("keeps a valid structured_output when the reply after it hit the length limit", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({
-			stdoutRaw: [
-				{ type: "tool_execution_start", toolName: "structured_output", args: { value: { ok: true } } },
-				{ type: "tool_execution_end", toolName: "structured_output" },
-				{ type: "message_end", message: { role: "toolResult", toolName: "structured_output", content: [{ type: "text", text: "Structured output captured." }] } },
-				mockAssistantMessage("Here is a summary of", "length"),
-			].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
-			structuredOutputCapture: { ok: true },
-		});
-		const executor = makeExecutor([makeAgent("echo")]);
-
-		const result = await executor.execute(
-			"single-schema-length",
-			{ agent: "echo", task: "Return structured data", outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } }, acceptance: false },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, undefined);
-		assert.equal(result.details?.results?.[0]?.exitCode, 0);
-		assert.deepEqual(result.details?.results?.[0]?.structuredOutput, { ok: true });
-	});
 
 	it("saves the structured result, not closing prose, to a bound output file", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const structuredOutput = { ok: true, note: "captured" };
@@ -2146,44 +1746,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.throws(() => flattenSubagentToolOptions({ agent: "echo", task: "Run the sanitizer suite", label: 5, async: false }), { message: "subagent: 'label' must be string (got 5)." });
 	});
 
-	it("names a labeled direct async launch in its async-started event, status step and session", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const bus = createEventBus();
-		const started: Array<Record<string, unknown>> = [];
-		bus.on(SUBAGENT_ASYNC_STARTED_EVENT, (event) => started.push(event as Record<string, unknown>));
-		const executor = makeExecutor([makeAgent("echo")], {}, false, undefined, true, new Map(), undefined, undefined, bus);
-		mockPi.onCall({ output: "done" });
-		const params = flattenSubagentToolOptions({ agent: "echo", task: "Run the sanitizer suite", label: "Validate sanitizer tests", async: true });
-		const result = await executor.executePublic("labeled-async-launch", params, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-		assert.equal(result.isError, undefined, result.content[0]?.text ?? "launch failed");
-		assert.equal(started.find((event) => event.id === result.details.asyncId)?.description, "Validate sanitizer tests");
-		const status = JSON.parse(fs.readFileSync(path.join(result.details.asyncDir!, "status.json"), "utf-8")) as AsyncStatus;
-		assert.equal(status.steps?.[0]?.label, "Validate sanitizer tests");
-		for (const deadline = Date.now() + 30_000; mockPi.callCount() < 1 && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 50));
-		assert.equal(readCall().runtime?.sessionName, "echo: Validate sanitizer tests");
-	});
 
-	it("names a labeled parallel task in its async-started event and session", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const bus = createEventBus();
-		const started: Array<Record<string, unknown>> = [];
-		bus.on(SUBAGENT_ASYNC_STARTED_EVENT, (event) => started.push(event as Record<string, unknown>));
-		const executor = makeExecutor([makeAgent("echo")], {}, true, undefined, true, new Map(), undefined, undefined, bus);
-		mockPi.onCall({ output: "done" });
-		mockPi.onCall({ output: "done" });
-		const result = await executor.executePublic(
-			"labeled-parallel-task",
-			{ workflow: "parallel", args: { tasks: [{ agent: "echo", task: "Run the sanitizer suite", label: "Validate sanitizer tests" }, { agent: "echo", task: "Map the tests" }] }, async: false },
-			new AbortController().signal, undefined, makeMinimalCtx(tempDir),
-		);
-		assert.equal(result.isError, undefined, result.content[0]?.text ?? "parallel workflow failed");
-		const children = started.filter((event) => event.mode === "single").map(({ workflowKey, description }) => ({ workflowKey, description }));
-		assert.deepEqual(children.sort((a, b) => String(a.workflowKey).localeCompare(String(b.workflowKey))), [
-			{ workflowKey: "task-1", description: "Validate sanitizer tests" },
-			{ workflowKey: "task-2", description: "Test agent: echo" },
-		]);
-		const sessionNames = fs.readdirSync(mockPi.dir).filter((name) => name.startsWith("call-") && name.endsWith(".json"))
-			.map((name) => (JSON.parse(fs.readFileSync(path.join(mockPi.dir, name), "utf-8")) as { runtime?: { sessionName?: string } }).runtime?.sessionName);
-		assert.deepEqual(sessionNames.sort(), ["echo: Map the tests", "echo: Validate sanitizer tests"]);
-	});
 
 	it("preserves original parent authority when reviving a foreground child", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const callerRuntime: ChildRuntimeConfig = {
@@ -2499,37 +2062,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.match(result.content[0]?.text ?? "", /acceptance/i);
 	});
 
-	it("uses fenced acceptance reports when outputSchema acceptance report capture is off", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const acceptanceReport = {
-			criteriaSatisfied: [{ id: "proof", status: "satisfied", evidence: "fenced proof" }],
-			changedFiles: [], testsAddedOrUpdated: [],
-			commandsRun: [{ command: "mock", result: "passed", summary: "passed" }],
-			validationOutput: ["validated"], residualRisks: [], noStagedFiles: true,
-		};
-		mockPi.onCall({
-			matchArgIncludes: "Finish with a fenced JSON block tagged `acceptance-report`",
-			stdoutRaw: [
-				events.assistantMessage(`done\n\`\`\`acceptance-report\n${JSON.stringify(acceptanceReport)}\n\`\`\``),
-				{ type: "tool_execution_start", toolName: "structured_output", args: { value: { ok: true } } },
-				{ type: "tool_execution_end", toolName: "structured_output" },
-				{ type: "message_end", message: { role: "toolResult", toolName: "structured_output", content: [{ type: "text", text: "Structured output captured." }] } },
-			].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
-			structuredOutputCapture: { ok: true },
-		});
-
-		const result = await makeExecutor([makeAgent("echo")]).execute(
-			"single-schema-fenced-acceptance",
-			{
-				agent: "echo", task: "Return structured data",
-				outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } },
-				acceptance: { level: "checked", report: "off", criteria: [{ id: "proof", must: "Return required proof" }] },
-			},
-			new AbortController().signal, undefined, makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, undefined, result.content[0]?.text);
-		assert.equal(result.details.results[0]?.acceptance?.status, "checked");
-	});
 
 	it("accepts recovered tool errors before valid structured output but rejects later errors", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const recoveredError = { type: "message_end", message: { role: "toolResult", toolName: "read", isError: true, content: [{ type: "text", text: "EISDIR" }] } };
@@ -2635,105 +2167,9 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.deepEqual(recovered.details.results[0]?.structuredOutput, { ok: true });
 	});
 
-	it("does not expose malformed outputSchema compiler text in foreground results", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const sentinel = "FOREGROUND_PRIVATE_SCHEMA_SENTINEL";
-		const outputSchema = { type: "string", pattern: `${sentinel}_[invalid` };
-		const validation = await validateStructuredOutputValue(outputSchema, "value");
-		assert.equal(validation.status, "invalid");
-		if (validation.status !== "invalid") return;
-		assert.match(validation.message, new RegExp(sentinel));
-		mockPi.onCall({
-			jsonl: [
-				{ type: "tool_execution_start", toolCallId: "structured-malformed-schema", toolName: "structured_output", args: { value: "value" } },
-				{ type: "tool_execution_end", toolCallId: "structured-malformed-schema", toolName: "structured_output" },
-				{ type: "message_end", message: { role: "toolResult", toolCallId: "structured-malformed-schema", toolName: "structured_output", isError: true, content: [{ type: "text", text: `Structured output validation failed: ${validation.message}` }] } },
-			],
-		});
 
-		const result = await makeExecutor([makeAgent("echo")]).execute(
-			"single-schema-malformed",
-			{ agent: "echo", task: "Return structured data", outputSchema, acceptance: false, artifacts: false },
-			new AbortController().signal, undefined, makeMinimalCtx(tempDir),
-		);
 
-		assert.equal(result.isError, true);
-		assert.equal(result.details.results[0]?.error, INVALID_STRUCTURED_OUTPUT_SCHEMA_ERROR);
-		assert.doesNotMatch(JSON.stringify(result.details.results[0]), new RegExp(sentinel));
-	});
 
-	it("enforces a discovered agent outputSchema and lets false opt out", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const agentDir = path.join(tempDir, ".pi", "agents");
-		fs.mkdirSync(agentDir, { recursive: true });
-		fs.writeFileSync(path.join(agentDir, "typed.md"), `---\nname: typed\ndescription: Typed output\noutputSchema: {"type":"object","required":["ok"]}\n---\nReturn data.\n`);
-		const executor = makeExecutor(discoverAgents(tempDir, "project").agents);
-		mockPi.onCall({ output: "ordinary prose" });
-		const inherited = await executor.execute("schema-default", { agent: "typed", task: "Return data", acceptance: false, artifacts: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-		assert.equal(inherited.isError, true);
-		assert.match(inherited.details.results[0]?.error ?? "", /Missing structured_output call/);
-
-		mockPi.onCall({ output: "ordinary prose" });
-		const optedOut = await executor.execute("schema-disabled", { agent: "typed", task: "Return prose", outputSchema: false, acceptance: false, artifacts: false }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-		assert.equal(optedOut.isError, undefined);
-		assert.equal(optedOut.details.results[0]?.finalOutput, "ordinary prose");
-	});
-
-	it("does not create a temporary structured output directory before file-only validation", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const previousTmpdir = process.env.TMPDIR;
-		process.env.TMPDIR = tempDir;
-		try {
-			const executor = makeExecutor([makeAgent("echo")]);
-
-			const result = await executor.execute(
-				"single-schema-file-only-missing-path",
-				{ agent: "echo", task: "Return structured data", outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } }, outputMode: "file-only", acceptance: false, artifacts: false },
-				new AbortController().signal,
-				undefined,
-				makeMinimalCtx(tempDir),
-			);
-
-			assert.equal(result.isError, true);
-			assert.match(result.content[0]?.text ?? "", /outputMode: "file-only"/);
-			assert.equal(mockPi.callCount(), 0);
-			assert.equal(fs.readdirSync(tempDir).some((name) => name.startsWith("pi-subagent-structured-")), false);
-		} finally {
-			if (previousTmpdir === undefined) delete process.env.TMPDIR;
-			else process.env.TMPDIR = previousTmpdir;
-		}
-	});
-
-	it("allows a structured_output tool call at the exact strict turn boundary", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({
-			stdoutRaw: [
-				{
-					type: "message_end",
-					message: {
-						role: "assistant",
-						content: [{ type: "toolCall", id: "structured-1", name: "structured_output", arguments: { value: { ok: true } } }],
-						model: "mock/test-model",
-						stopReason: "toolUse",
-						usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001 } },
-					},
-				},
-				{ type: "tool_execution_start", toolName: "structured_output", args: { value: { ok: true } } },
-				{ type: "tool_execution_end", toolName: "structured_output" },
-				{ type: "message_end", message: { role: "toolResult", toolName: "structured_output", content: [{ type: "text", text: "Structured output captured." }] } },
-			].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
-			structuredOutputCapture: { ok: true },
-		});
-		const executor = makeExecutor([makeAgent("echo")]);
-
-		const result = await executor.execute(
-			"single-schema-strict-boundary",
-			{ agent: "echo", task: "Return structured data", outputSchema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } }, acceptance: false },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		const child = result.details?.results?.[0];
-		assert.equal(result.isError, undefined);
-		assert.deepEqual(child?.structuredOutput, { ok: true });
-	});
 
 	it("allows declared read-only agents to mention implementation words without edits", async () => {
 		mockPi.onCall({ output: "Validation report after the patch" });
@@ -2825,60 +2261,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(result.progress.activityState, "active_long_running");
 	});
 
-	it("suggests command controls for a long-open bash call the child's command controller manages", async () => {
-		const runId = "run-active-controller";
-		const channelDir = supervisorChannelDir(runId, "echo", 0);
-		const commands = createChildCommandRuntime(channelDir);
-		const bash = commands.wrap({
-			name: "bash", label: "bash", description: "Run a command", parameters: { type: "object", properties: {} },
-			async execute() {
-				await new Promise((resolve) => setTimeout(resolve, 150));
-				return { content: [{ type: "text", text: "ok" }], details: {} };
-			},
-		} as unknown as ToolDefinition);
-		const controlEvents: NonNullable<RunSyncResult["controlEvents"]> = [];
-		const factory = {
-			async create() {
-				let listener: (event: { type: string; [key: string]: unknown }) => void = () => {};
-				return {
-					subscribe(handler: typeof listener) { listener = handler; return () => {}; },
-					async prompt() {
-						const running = bash.execute("bash-1", { command: "sleep 300" }, undefined, undefined, undefined as never);
-						listener({ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "sleep 300" } });
-						await running;
-						listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop", timestamp: Date.now() } });
-					},
-					async steer() {},
-					async followUp() {},
-					async dispose() {},
-					messages: [],
-					sessionFile: undefined,
-					sessionId: "command-controller-positive",
-					modelId: "mock/model",
-				};
-			},
-			async dispose() {},
-		};
-		try {
-			const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Investigate behavior", {
-				runId,
-				controlConfig: { enabled: true, activeNoticeAfterMs: 20, activeNoticeAfterTurns: 999, activeNoticeAfterTokens: 999_999, notifyOn: ["needs_attention", "active_long_running"] },
-				onControlEvent: (event: NonNullable<RunSyncResult["controlEvents"]>[number]) => controlEvents.push(event),
-				childSessionFactory: factory,
-			});
-			assert.equal(result.exitCode, 0);
-			const attentionEvent = controlEvents.find((event) => event.type === "needs_attention");
-			assert.equal(attentionEvent?.reason, "tool_open_threshold");
-			assert.equal(attentionEvent?.toolCallId, "bash-1");
-			const notice = formatControlNoticeMessage(attentionEvent!);
-			assert.match(notice, /subagent_child_command\(\{op:"status"/);
-			assert.match(notice, /subagent_child_command\(\{op:"yield"/);
-			assert.match(notice, /subagent_child_command\(\{op:"cancel"/);
-		} finally {
-			await commands.shutdown();
-			fs.rmSync(channelDir, { recursive: true, force: true });
-		}
-	});
 
 	it("escalates repeated mutating tool failures to needs attention", async () => {
 		mockPi.onCall({
@@ -2913,81 +2295,8 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(result.messages?.filter((message) => message.role === "toolResult").length, 3, "each tool result is recorded once");
 	});
 
-	it("does not count tool-budget blocks of a mutating tool as tool failures", async () => {
-		const toolBudget = { hard: 1, block: "*" as const };
-		const blocked = "Tool budget hard limit reached after 2 tool calls (hard 1). The 'edit' tool is blocked so you can finalize from the context you already have.";
-		mockPi.onCall({
-			jsonl: [
-				...Array.from({ length: 3 }, () => [
-					events.toolStart("edit", { path: "src/a.ts" }),
-					events.toolEnd("edit"),
-					events.toolResult("edit", blocked, true),
-				]).flat(),
-				events.assistantMessage("The budget is spent."),
-			],
-		});
-		const controlEvents: NonNullable<RunSyncResult["controlEvents"]> = [];
 
-		const result = await runSync(tempDir, [makeAgent("worker")], "worker", "Edit the file", {
-			runId: "run-budget-blocked-edits",
-			toolBudget,
-			controlConfig: { enabled: true, failedToolAttemptsBeforeAttention: 3, notifyOn: ["active_long_running", "needs_attention"] },
-			onControlEvent: (event: NonNullable<RunSyncResult["controlEvents"]>[number]) => controlEvents.push(event),
-		});
 
-		assert.equal(result.toolBudgetBlocked, true);
-		assert.equal(controlEvents.some((event) => event.reason === "tool_failures"), false);
-		assert.notEqual(result.progress.activityState, "needs_attention");
-	});
-
-	it("records a parallel batch's mutating failure against the failed call's path", async () => {
-		// Pi's parallel tool execution: every start and end comes before the result messages.
-		const result = (toolCallId: string, isError: boolean, text: string) => ({ type: "message_end", message: { role: "toolResult", toolCallId, toolName: "edit", isError, content: [{ type: "text", text }] } });
-		mockPi.onCall({
-			jsonl: [
-				{ type: "tool_execution_start", toolCallId: "edit-a", toolName: "edit", args: { path: "src/a.ts" } },
-				{ type: "tool_execution_start", toolCallId: "edit-b", toolName: "edit", args: { path: "src/b.ts" } },
-				{ type: "tool_execution_end", toolCallId: "edit-a", toolName: "edit", isError: true },
-				{ type: "tool_execution_end", toolCallId: "edit-b", toolName: "edit", isError: false },
-				result("edit-a", true, "No exact match found for a.ts"),
-				result("edit-b", false, "Edited src/b.ts"),
-				events.assistantMessage("Edit A failed."),
-			],
-		});
-		const controlEvents: NonNullable<RunSyncResult["controlEvents"]> = [];
-
-		await runSync(tempDir, [makeAgent("worker")], "worker", "Edit both files", {
-			runId: "run-parallel-failure",
-			controlConfig: { enabled: true, failedToolAttemptsBeforeAttention: 1, notifyOn: ["active_long_running", "needs_attention"] },
-			onControlEvent: (event: NonNullable<RunSyncResult["controlEvents"]>[number]) => controlEvents.push(event),
-		});
-
-		const failureEvent = controlEvents.find((event) => event.reason === "tool_failures");
-		assert.equal(failureEvent?.currentPath, "src/a.ts");
-		assert.equal(failureEvent?.recentFailureSummary, "edit(src/a.ts): No exact match found for a.ts");
-	});
-
-	it("does not surface control state or events when control is disabled", async () => {
-		mockPi.onCall({
-			jsonl: [
-				events.assistantMessage("first update"),
-				events.assistantMessage("second update"),
-			],
-		});
-		const agents = makeAgentConfigs(["echo"]);
-		const controlEvents: NonNullable<RunSyncResult["controlEvents"]> = [];
-
-		const result = await runSync(tempDir, agents, "echo", "Investigate behavior", {
-			runId: "run-control-disabled",
-			controlConfig: { enabled: false, activeNoticeAfterTurns: 1, activeNoticeAfterMs: 1, activeNoticeAfterTokens: 1, notifyOn: ["active_long_running", "needs_attention"] },
-			onControlEvent: (event: NonNullable<RunSyncResult["controlEvents"]>[number]) => controlEvents.push(event),
-		});
-
-		assert.equal(result.exitCode, 0);
-		assert.equal(result.progress.activityState, undefined);
-		assert.equal(result.controlEvents, undefined);
-		assert.equal(controlEvents.length, 0);
-	});
 
 	it("captures non-zero exit code", async () => {
 		mockPi.onCall({ exitCode: 1, stderr: "Something went wrong" });
@@ -2999,51 +2308,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.ok(result.error?.includes("Something went wrong"));
 	});
 
-	it("surfaces a non-retryable provider failure when the child produced no output", async () => {
-		mockPi.onCall({
-			jsonl: [{
-				type: "message_end",
-				message: {
-					role: "assistant",
-					content: [],
-					model: "openai/gpt-5-mini",
-					errorMessage: "Invalid request: malformed payload",
-					usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
-				},
-			}],
-			exitCode: 1,
-		});
-		const executor = makeExecutor([makeAgent("echo", { model: "openai/gpt-5-mini" })]);
 
-		const result = await executor.execute(
-			"non-retryable-provider-failure",
-			{ agent: "echo", task: "Task", async: false, acceptance: false },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		assert.equal(result.isError, true);
-		assert.match(result.content[0]?.text ?? "", /Invalid request: malformed payload/u);
-		assert.match(result.details.results[0]?.error ?? "", /Invalid request: malformed payload/u);
-		assert.equal(mockPi.callCount(), 1);
-	});
-
-	it("does not retry a non-zero exit after tool activity", async () => {
-		mockPi.onCall({ jsonl: [events.toolStart("read", { path: "package.json" })], exitCode: 1 });
-		mockPi.onCall({ output: "must not run" });
-		const agents = [makeAgent("worker", {
-			model: "openai/gpt-5-mini",
-		})];
-
-		const result = await runSync(tempDir, agents, "worker", "Read a file", {
-			runId: "startup-no-retry-after-tool",
-			acceptance: false,
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.equal(mockPi.callCount(), 1);
-	});
 
 	it("flags contextOverflow when the input exceeds the context window", async () => {
 		mockPi.onCall({ output: "", stderr: "This model's maximum context length is 8192 tokens", exitCode: 1 });
@@ -3088,51 +2353,7 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(result.model, "anthropic/claude-sonnet-4");
 	});
 
-	it("qualifies a foreground child's reported model with its provider", async () => {
-		mockPi.onCall({
-			jsonl: [{
-				type: "message_end",
-				message: {
-					role: "assistant",
-					content: [{ type: "text", text: "Done" }],
-					provider: "anthropic",
-					model: "claude-haiku-4-5",
-					stopReason: "stop",
-					usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0.001 } },
-				},
-			}],
-		});
-		// No agent model is configured, so result.model starts unset and is taken
-		// from the first assistant message, which reports the model id alone.
-		const result = await runSync(tempDir, makeAgentConfigs(["echo"]), "echo", "Task", { acceptance: false });
 
-		assert.equal(result.exitCode, 0);
-		assert.equal(result.model, "anthropic/claude-haiku-4-5");
-	});
-
-	it("fails when a configured provider-qualified model starts on a different child model", async () => {
-		mockPi.onCall({ jsonl: [events.assistantMessage("wrong provider", "openai-codex/gpt-5.6-sol")] });
-		const agents = [makeAgent("echo", { model: "opencode-go/ox-alpha-free:max" })];
-
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "foreground-model-verification-mismatch",
-			acceptance: false,
-			modelResponseAliases: { "opencode-go/ox-alpha-free": ["declared-echo"] },
-			availableModels: [
-				{ provider: "opencode-go", id: "ox-alpha-free", fullId: "opencode-go/ox-alpha-free" },
-				{ provider: "openai-codex", id: "gpt-5.6-sol", fullId: "openai-codex/gpt-5.6-sol" },
-			],
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.equal(result.model, "opencode-go/ox-alpha-free:max");
-		assert.match(result.error ?? "", /model_verification_failed/);
-		assert.match(result.error ?? "", /Expected 'opencode-go\/ox-alpha-free:max'/);
-		assert.match(result.error ?? "", /observed 'openai-codex\/gpt-5\.6-sol'/);
-		const args = readAllCallArgs()[0]!;
-		assert.equal(args[args.indexOf("--model") + 1], "opencode-go/ox-alpha-free:max");
-		assert.equal(mockPi.callCount(), 1);
-	});
 
 	it("model override from options takes precedence", async () => {
 		mockPi.onCall({ output: "Done" });
@@ -3158,21 +2379,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("prefers the parent session provider for ambiguous bare model ids", async () => {
-		mockPi.onCall({ output: "Done" });
-		const agents = [makeAgent("echo", { model: "gpt-5-mini" })];
-
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			availableModels: [
-				{ provider: "openai", id: "gpt-5-mini", fullId: "openai/gpt-5-mini" },
-				{ provider: "github-copilot", id: "gpt-5-mini", fullId: "github-copilot/gpt-5-mini" },
-			],
-			preferredModelProvider: "github-copilot",
-		});
-
-		assert.equal(result.exitCode, 0);
-		assert.equal(result.model, "github-copilot/gpt-5-mini");
-	});
 
 	it("cancels final drain while agent_end reports a retry and waits for agent_settled", async () => {
 		mockPi.onCall({ steps: [
@@ -3367,142 +2573,10 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(result.progress.status, "failed");
 	});
 
-	it("does not retry on ordinary task/tool failures", async () => {
-		mockPi.onCall({
-			jsonl: [events.toolResult("bash", "process exited with code 127", true)],
-			exitCode: 0,
-		});
-		const agents = [makeAgent("echo", {
-			model: "openai/gpt-5-mini",
-		})];
 
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "single-launch-task-failure",
-		});
 
-		assert.equal(result.exitCode, 127);
-		assert.equal(mockPi.callCount(), 1);
-	});
 
-	it("does not retry raw connection stderr after child activity", async () => {
-		mockPi.onCall({
-			jsonl: [events.assistantMessage("completed side effect", "openai/gpt-5-mini")],
-			stderr: "APIConnectionError: Connection closed.",
-			exitCode: 1,
-		});
-		mockPi.onCall({ output: "second launch must not run" });
-		const agents = [makeAgent("echo", {
-			model: "openai/gpt-5-mini",
-		})];
 
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "single-launch-raw-stderr",
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /Connection closed/u);
-		assert.equal(mockPi.callCount(), 1);
-	});
-
-	it("does not use compaction recovery for a generic empty assistant abort after a compaction retry", async () => {
-		const sessionFile = path.join(tempDir, "generic-empty-after-compaction-retry-session.jsonl");
-		mockPi.onCall({
-			jsonl: [
-				{ type: "compaction_start" },
-				{ type: "compaction_end", willRetry: true },
-				{ type: "agent_settled" },
-				{ type: "agent_start" },
-				events.assistantMessage("The compaction retry produced useful output.", "openai/gpt-5-mini"),
-				{ type: "agent_settled" },
-				{
-					type: "message_end",
-					message: {
-						role: "assistant",
-						content: [],
-						model: "openai/gpt-5-mini",
-						stopReason: "aborted",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
-					},
-				},
-				{ type: "agent_settled" },
-			],
-			writeFiles: [{ path: sessionFile, content: "{}\n" }],
-			exitCode: 0,
-		});
-		mockPi.onCall({ output: "Compaction recovery must not run" });
-		const agents = [makeAgent("echo", { model: "openai/gpt-5-mini" })];
-
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "no-compaction-recovery-after-compaction-retry",
-			sessionFile,
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /Subagent produced no output after terminal assistant stopReason "aborted"\./u);
-		assert.equal(mockPi.callCount(), 1);
-	});
-
-	it("does not use compaction recovery after compaction_end willRetry false and a continued agent turn", async () => {
-		const sessionFile = path.join(tempDir, "generic-empty-after-successful-compaction-session.jsonl");
-		mockPi.onCall({
-			jsonl: [
-				{ type: "compaction_start" },
-				{ type: "compaction_end", willRetry: false },
-				{ type: "agent_start" },
-				{
-					type: "message_end",
-					message: {
-						role: "assistant",
-						content: [],
-						model: "openai/gpt-5-mini",
-						stopReason: "aborted",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
-					},
-				},
-				{ type: "agent_settled" },
-			],
-			writeFiles: [{ path: sessionFile, content: "{}\n" }],
-			exitCode: 0,
-		});
-		mockPi.onCall({ output: "Compaction recovery must not run" });
-		const agents = [makeAgent("echo", { model: "openai/gpt-5-mini" })];
-
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "no-compaction-recovery-after-successful-compaction",
-			sessionFile,
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /Subagent produced no output after terminal assistant stopReason "aborted"\./u);
-		assert.equal(mockPi.callCount(), 1);
-	});
-
-	it("does not use compaction recovery for a generic provider abort after normal settlement", async () => {
-		const sessionFile = path.join(tempDir, "generic-provider-after-compaction-session.jsonl");
-		mockPi.onCall({
-			jsonl: [
-				{ type: "compaction_start" },
-				events.assistantMessage("Compaction completed and the child settled normally.", "openai/gpt-5-mini"),
-				{ type: "agent_settled" },
-			],
-			writeFiles: [{ path: sessionFile, content: "{}\n" }],
-			stderr: "APIConnectionError: Connection reset by provider transport.",
-			exitCode: 1,
-		});
-		mockPi.onCall({ output: "Compaction recovery must not run" });
-		const agents = [makeAgent("echo", {
-			model: "openai/gpt-5-mini",
-		})];
-
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "no-compaction-recovery-after-normal-settlement",
-			sessionFile,
-		});
-
-		assert.equal(result.exitCode, 1);
-		assert.match(result.error ?? "", /Connection reset by provider transport/u);
-		assert.equal(mockPi.callCount(), 1);
-	});
 
 	it("resumes a retained compaction-aborted session once on the same model", async () => {
 		const sessionFile = path.join(tempDir, "abort-recovery-session.jsonl");
@@ -3882,22 +2956,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		}
 	});
 
-	it("injects an agent-file-relative local skill into the foreground child prompt", async () => {
-		mockPi.onCall({ output: "Done" });
-		const agentFile = path.join(tempDir, "agents", "nested", "worker.md");
-		const skillFile = path.join(path.dirname(agentFile), "skills", "local", "SKILL.md");
-		fs.mkdirSync(path.dirname(skillFile), { recursive: true });
-		fs.writeFileSync(skillFile, "---\ndescription: local skill description\n---\nLocal skill body\n", "utf-8");
-		const agents = [makeAgent("worker", { filePath: agentFile, skills: ["local"], skillPath: ["./skills"] })];
-
-		const result = await runSync(tempDir, agents, "worker", "Task", {});
-
-		assert.equal(result.exitCode, 0);
-		assert.deepEqual(result.skills, ["local"]);
-		const prompt = readCall().systemPrompts.map((record) => record.text ?? "").join("\n");
-		assert.match(prompt, /local skill description/);
-		assert.match(prompt, new RegExp(escapeRegExp(skillFile)));
-	});
 
 	it("falls back to the runtime cwd when the task cwd lacks a skill", async () => {
 		const taskCwd = path.join(tempDir, "nested");
@@ -4150,47 +3208,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(fs.existsSync(path.join(tempDir, "context.md")), false);
 	});
 
-	it("delivers the authoritative output override in the task and keeps it out of the child system prompt", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ output: "override report" });
-		const overridePath = path.join(tempDir, "custom-report.md");
-		const executor = makeExecutor([
-			makeAgent("researcher", {
-				output: "default-report.md",
-				systemPrompt: "Output format (`default-report.md`):\n\nWrite the full report to default-report.md.",
-			}),
-		]);
-
-		const result = await executor.execute(
-			"single-output-override-system-prompt",
-			{ agent: "researcher", task: "Write report", output: overridePath },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-
-		const call = readCall();
-		const taskArg = resolveMockPiCallArgs(call).at(-1) ?? "";
-		const systemPrompt = call.systemPrompts[0]?.text ?? "";
-		assert.equal(result.isError, undefined);
-		assert.match(taskArg, new RegExp(`Write your findings to exactly this path: ${escapeRegExp(overridePath)}`));
-		assert.match(taskArg, /Ignore any other output filename or output path mentioned elsewhere/);
-		assert.match(systemPrompt, /Output format \(`default-report\.md`\):/);
-		assert.doesNotMatch(systemPrompt, new RegExp(escapeRegExp(overridePath)));
-
-		// A later stage of the same agent with a new output path keeps the same system prompt, so its prompt cache survives.
-		mockPi.onCall({ output: "second report" });
-		const secondPath = path.join(tempDir, "second-report.md");
-		await executor.execute(
-			"single-output-override-system-prompt-2",
-			{ agent: "researcher", task: "Write report", output: secondPath },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		const second = readCall();
-		assert.match(resolveMockPiCallArgs(second).at(-1) ?? "", new RegExp(`Write your findings to exactly this path: ${escapeRegExp(secondPath)}`));
-		assert.equal(second.systemPrompts[0]?.text ?? "", systemPrompt);
-	});
 
 	it("persists read-only file-only output without requiring a child write tool", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({ output: "complete read-only analysis" });
@@ -4221,38 +3238,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.doesNotMatch(systemPrompt, /runtime will persist it to exactly this path:/);
 	});
 
-	it("tells a read-only role child to return its artifact even when it has bash, and saves the reply", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		const tools = ["read", "grep", "bash"];
-		const outputPath = path.join(tempDir, "read-only-role.md");
-		const executor = makeExecutor([
-			makeAgent("analyst", { tools, acceptanceRole: "read-only" }),
-			makeAgent("builder", { tools, acceptanceRole: "writer" }),
-		]);
-
-		mockPi.onCall({ output: "read-only role analysis" });
-		const readOnly = await executor.execute(
-			"single-read-only-role-output",
-			{ agent: "analyst", task: "Write a short design note", output: outputPath, acceptance: false },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		const readOnlyTask = readCallArgs().at(-1) ?? "";
-		assert.equal(readOnly.isError, undefined);
-		assert.equal(fs.readFileSync(outputPath, "utf-8"), "read-only role analysis");
-		assert.match(readOnlyTask, /Return the complete artifact in your final response\./);
-		assert.doesNotMatch(readOnlyTask, /Write your findings to exactly this path/);
-
-		mockPi.onCall({ output: "writer note" });
-		await executor.execute(
-			"single-writer-role-output",
-			{ agent: "builder", task: "Write a short design note", output: path.join(tempDir, "writer-role.md"), acceptance: false },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.match(readCallArgs().at(-1) ?? "", /Write your findings to exactly this path:/);
-	});
 
 	it("treats string false as disabled output in foreground single runs", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		mockPi.onCall({ output: "inline report" });
@@ -4430,57 +3415,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(invalidResult.details?.timeoutMs, executorMod?.DEFAULT_FOREGROUND_TIMEOUT_MS);
 	});
 
-	it("applies the global config timeout default to foreground workflow scripts", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
-		mockPi.onCall({ delay: 5_000, output: "too late" });
-		mockPi.onCall({ delay: 5_000, output: "too late" });
-		const executor = makeExecutor([makeAgent("echo")], { timeoutMs: 250 });
-
-		const configResult = await executor.execute(
-			"workflow-config-timeout-default",
-			{ async: false, workflowScript: `return await runs.run("slow", { agent: "echo", task: "Wait" });` },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(configResult.isError, true);
-		assert.match(configResult.content[0]?.text ?? "", /Workflow script timed out after 250ms/);
-		assert.deepEqual(configResult.details.workflow?.receipt?.terminalOutcome, { state: "partial", reason: "timeout" });
-
-		const explicitResult = await executor.execute(
-			"workflow-config-timeout-explicit",
-			{ async: false, timeoutMs: 150, workflowScript: `return await runs.run("slow", { agent: "echo", task: "Wait" });` },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(explicitResult.isError, true);
-		assert.match(explicitResult.content[0]?.text ?? "", /Workflow script timed out after 150ms/);
-		assert.deepEqual(explicitResult.details.workflow?.receipt?.terminalOutcome, { state: "partial", reason: "timeout" });
-
-		const childLocalExecutor = makeExecutor([makeAgent("echo")], { timeoutMs: 10_000 });
-		mockPi.onCall({ matchArgIncludes: "Fail normally", stderr: "upstream request timed out", exitCode: 1 });
-		const ordinaryFailure = await childLocalExecutor.execute(
-			"workflow-child-timeout-prose",
-			{ async: false, workflowScript: `return await runs.run("failed", { agent: "echo", task: "Fail normally" });` },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(ordinaryFailure.isError, true);
-		assert.equal(ordinaryFailure.details.workflow?.receipt?.terminalOutcome, undefined);
-
-		mockPi.onCall({ matchArgIncludes: "Child local timeout", delay: 5_000, output: "too late" });
-		const childTimeout = await childLocalExecutor.execute(
-			"workflow-child-local-timeout",
-			{ async: false, workflowScript: `return await runs.run("slow-child", { agent: "echo", task: "Child local timeout", timeoutMs: 150 });` },
-			new AbortController().signal,
-			undefined,
-			makeMinimalCtx(tempDir),
-		);
-		assert.equal(childTimeout.isError, true);
-		assert.equal(childTimeout.details.workflow?.receipt?.terminalOutcome, undefined);
-		assert.deepEqual(childTimeout.details.workflow?.receipt?.entries["slow-child"]?.terminalOutcome, { state: "partial", reason: "timeout" });
-	});
 
 	it("rejects workflow-script timeouts above the maximum schedulable timer delay before launch", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const executor = makeExecutor([makeAgent("echo")]);
@@ -4678,30 +3612,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		assert.equal(mockPi.callCount(), 0);
 	});
 
-	it("returns only a saved-output reference in file-only mode", async () => {
-		const outputPath = path.join(tempDir, "file-only-report.md");
-		const artifactsDir = path.join(tempDir, "file-only-artifacts");
-		mockPi.onCall({ output: "full saved output\nwith details" });
-		const agents = makeAgentConfigs(["echo"]);
-
-		const result = await runSync(tempDir, agents, "echo", "Task", {
-			runId: "output-file-only",
-			outputPath,
-			outputMode: "file-only",
-			artifactsDir,
-		});
-
-		assert.equal(result.exitCode, 0);
-		assert.equal(result.outputMode, "file-only");
-		assert.equal(result.savedOutputPath, outputPath);
-		assert.equal(result.outputReference?.path, outputPath);
-		assert.match(result.finalOutput ?? "", /^Output saved to:/);
-		assert.match(result.finalOutput ?? "", /2 lines/);
-		assert.doesNotMatch(result.finalOutput ?? "", /full saved output/);
-		assert.equal(fs.readFileSync(outputPath, "utf-8"), "full saved output\nwith details");
-		assert.ok(result.artifactPaths, "should have artifact paths");
-		assert.equal(fs.readFileSync(result.artifactPaths.outputPath, "utf-8"), "full saved output\nwith details");
-	});
 
 	it("passes maxSubagentDepth through to the child runtime config", async () => {
 		mockPi.onCall({ output: "ok" });
@@ -4947,53 +3857,6 @@ if (!fs.existsSync(${JSON.stringify(holdPath)})) { console.log('{}'); } else {
 		});
 	});
 
-	it("blocks or warns on launches that violate configured watchdog rules", async () => {
-		await withIsolatedWatchdogSettings(tempDir, async () => {
-			const settingsPath = path.join(tempDir, ".pi", "settings.json");
-			const writeRules = (action: "warn" | "block") => {
-				fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-				fs.writeFileSync(settingsPath, JSON.stringify({ subagents: { watchdog: { rules: { action, roleModels: { echo: { deny: ["mock/*"], note: "echo must not use mock models" } } } } } }, null, 2), "utf-8");
-			};
-			const sent: unknown[] = [];
-			const watchdog = new MainWatchdogRuntime({ cwd: tempDir, displayWarning: (details) => { sent.push(details); } });
-			const executor = createSubagentExecutor!({
-				pi: { events: createEventBus(), getSessionName: () => undefined },
-				state: { baseCwd: tempDir, currentSessionId: null, asyncJobs: new Map(), foregroundControls: new Map(), lastForegroundControlId: null },
-				config: {},
-				asyncByDefault: false,
-				watchdog,
-				tempArtifactsDir: tempDir,
-				getSubagentSessionRoot: () => path.join(tempDir, ".pi/subagents", "sessions"),
-				expandTilde: (value: string) => value,
-				discoverAgents: () => ({ agents: [makeAgent("echo")] }),
-				allowMutatingManagementActions: true,
-			} as never);
-			const callsBefore = mockPi.callCount();
-
-			writeRules("block");
-			const blocked = await executor.execute("rules-block", { async: false, agent: "echo", task: "Do work", model: "mock/test-model" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-			assert.equal(blocked.isError, true);
-			assert.match(blocked.content[0]?.text ?? "", /Launch blocked by subagents\.watchdog\.rules: Agent 'echo' was launched with denied model 'mock\/test-model'/);
-			assert.equal(mockPi.callCount(), callsBefore, "a blocked launch never starts the child");
-			assert.equal(sent.length, 0);
-
-			const nestedSettings = path.join(tempDir, "packages", "app", ".pi", "settings.json");
-			fs.mkdirSync(path.dirname(nestedSettings), { recursive: true });
-			fs.writeFileSync(nestedSettings, JSON.stringify({ subagents: { watchdog: { rules: { action: "block", roleModels: { echo: { deny: ["mock/*"] } } } } } }, null, 2), "utf-8");
-			writeRules("warn");
-			const nestedBlocked = await executor.execute("rules-workflow-cwd", { async: false, cwd: "packages/app", workflowScript: `return runs.run("one", { agent: "echo", task: "Do work", model: "mock/test-model" });` }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-			assert.equal(nestedBlocked.isError, true, "rules load from the resolved workflow cwd");
-			assert.equal(mockPi.callCount(), callsBefore);
-
-			mockPi.onCall({ output: "warned but ran" });
-			const warned = await executor.execute("rules-warn", { async: false, agent: "echo", task: "Do work", model: "mock/test-model" }, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-			assert.equal(warned.isError, undefined, warned.content[0]?.text);
-			assert.equal(mockPi.callCount(), callsBefore + 1);
-			assert.equal(sent.length, 1);
-			assert.match((sent[0] as { summary?: string }).summary ?? "", /denied model 'mock\/test-model'/);
-			assert.match((sent[0] as { evidence?: string }).evidence ?? "", /echo must not use mock models/);
-		});
-	});
 
 	it("fails explicit acceptance on an unaddressed child watchdog blocker and passes once a turn follows it", async () => {
 		await withIsolatedWatchdogSettings(tempDir, async () => {

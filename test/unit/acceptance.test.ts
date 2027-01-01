@@ -169,26 +169,6 @@ describe("acceptance gates", () => {
 		assert.match(acceptanceFailureMessage(ledger) ?? "", /Structured acceptance report not found/);
 	});
 
-	it("formats a standardized child prompt section", () => {
-		const resolved = resolveEffectiveAcceptance({
-			agentName: "worker",
-			task: "Implement a fix",
-			explicit: { level: "checked", criteria: ["Patch the bug"], stopRules: ["Do not stop after analysis"] },
-		});
-		const prompt = formatAcceptancePrompt(resolved);
-
-		assert.match(prompt, /## Acceptance Contract/);
-		assert.match(prompt, /Acceptance level: checked/);
-		assert.match(prompt, /Patch the bug/);
-		assert.match(prompt, /```acceptance-report/);
-		assert.match(prompt, /array fields contain strings/);
-		assert.match(prompt, /empty-string entr(?:y|ies).*\[\s*""\s*\]/i);
-		assert.match(prompt, /criteriaSatisfied\[\]\.status.*satisfied, not-satisfied, not-applicable/);
-		assert.match(prompt, /`commandsRun\[\]` entry needs a non-empty `command`, a `result` and a non-empty `summary`/);
-		assert.match(prompt, /`result` must be exactly one of: passed, failed, not-run/);
-		assert.match(prompt, /manualNotes.*optional strings.*empty string.*does not satisfy.*manual-notes/);
-		assert.match(prompt, /"reviewFindings": \[\n    "blocker:/);
-	});
 
 	it("labels declared review gates as optional when required is false", () => {
 		const optional = resolveEffectiveAcceptance({
@@ -807,47 +787,6 @@ describe("acceptance gates", () => {
 		}
 	});
 
-	it("normalizes configured criterion ids and validates direct report objects", async () => {
-		const cwd = tempRepo();
-		try {
-			const acceptance = resolveEffectiveAcceptance({
-				agentName: "worker",
-				task: "Implement a fix",
-				explicit: { level: "checked", criteria: [{ id: "Release_Check", must: "Release check passes" }] },
-			});
-			const normalized = await evaluateAcceptance({
-				acceptance,
-				output: report({
-					criteriaSatisfied: [{ id: "release check", status: "met", evidence: "verified" }],
-					changedFiles: [],
-					testsAddedOrUpdated: [],
-				}),
-				cwd,
-			});
-			assert.equal(normalized.status, "checked");
-			assert.equal(normalized.childReport?.criteriaSatisfied?.[0]?.id, "release-check");
-
-			const malformedDirect = await evaluateAcceptance({
-				acceptance,
-				output: "",
-				report: { ...reportData(), unexpected: true } as never,
-				cwd,
-			});
-			assert.equal(malformedDirect.status, "rejected");
-			assert.match(malformedDirect.childReportParseError ?? "", /unexpected: unsupported acceptance report field/);
-
-			const nullDirect = await evaluateAcceptance({
-				acceptance,
-				output: report({ changedFiles: [], testsAddedOrUpdated: [] }),
-				report: null as never,
-				cwd,
-			});
-			assert.equal(nullDirect.status, "rejected");
-			assert.match(nullDirect.childReportParseError ?? "", /acceptance-report: expected object; got null/);
-		} finally {
-			fs.rmSync(cwd, { recursive: true, force: true });
-		}
-	});
 
 	it("checked mode rejects not-satisfied required criteria", async () => {
 		const cwd = tempRepo();

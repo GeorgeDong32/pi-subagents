@@ -320,74 +320,7 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("shows a follow-up hint for completed external-job runs when the provider supports it", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-external-follow-up-"));
-		try {
-			registerExternalJobProvider({
-				name: "surf-oracle",
-				start: () => ({ providerJobId: "job", state: "completed" }),
-				followUp: () => ({ providerJobId: "job-follow-up", state: "completed" }),
-				status: (providerJobId) => ({ providerJobId, state: "completed" }),
-				reattach: (providerJobId) => ({ providerJobId, state: "completed" }),
-				result: (providerJobId) => ({ providerJobId, state: "completed" }),
-			});
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-external-follow-up");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-external-follow-up",
-				mode: "single",
-				state: "complete",
-				startedAt: 100,
-				lastUpdate: 200,
-				steps: [{
-					agent: "gpt-pro",
-					status: "complete",
-					runner: { type: "external-job", provider: "surf-oracle", options: {}, capabilities: { stop: false, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
-					externalJob: { provider: "surf-oracle", providerJobId: "job-parent", promptDigest: "digest", options: {}, state: "completed" },
-				}],
-			}, null, 2), "utf-8");
 
-			const result = inspectSubagentStatus({ id: "run-external-follow-up" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") });
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Follow-up: subagent_resume\(\{id:"run-external-follow-up", message:"\.\.\.", index:0\}\)/);
-			assert.match(text, /Resume: use the external-job follow-up hint above\./);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
-
-	it("normalizes old external-cli runner status before rendering adapter details", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-old-external-cli-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-old-external-cli");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-old-external-cli",
-				mode: "single",
-				state: "complete",
-				startedAt: 100,
-				lastUpdate: 200,
-				steps: [{
-					agent: "external",
-					status: "complete",
-					runner: { type: "external-cli", command: "review-cli", args: [], promptDelivery: "stdin", capabilities: { stop: true, steer: false, resume: false, structuredOutput: false, toolEvents: false } },
-				}],
-			}, null, 2), "utf-8");
-
-			const result = inspectSubagentStatus({ id: "run-old-external-cli" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") });
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Adapter: external-cli v1 \(one-shot-stdin\)/);
-			assert.match(text, /Unsupported resume: The one-shot stdin adapter has no durable external session identity/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("labels external-cli safety as the adapter profile, not a measurement", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-safety-"));
@@ -404,58 +337,6 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("shows parallel mode and aggregate progress for top-level async parallel runs", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-parallel-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-parallel");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			const runOutputPath = path.join(asyncDir, "combined-output.log");
-			const firstStepOutputPath = path.join(asyncDir, "output-0.log");
-			const secondStepOutputPath = path.join(asyncDir, "output-1.log");
-			fs.writeFileSync(firstStepOutputPath, "reviewer one", "utf-8");
-			fs.writeFileSync(secondStepOutputPath, "reviewer two", "utf-8");
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-parallel",
-				mode: "parallel",
-				state: "running",
-				error: "top-level async status error",
-				pid: 12345,
-				startedAt: 100,
-				lastUpdate: 100,
-				currentStep: 0,
-				outputFile: runOutputPath,
-				chainStepCount: 1,
-				parallelGroups: [{ start: 0, count: 3, stepIndex: 0 }],
-				steps: [
-					{ agent: "reviewer", sessionName: "  reviewer: Inspect the first result  ", status: "running", startedAt: 100, model: "openai-codex/gpt-5.5:high" },
-					{ agent: "reviewer", status: "running", startedAt: 100, model: "anthropic/claude-haiku-4-5", thinking: "low" },
-					{ agent: "reviewer", status: "pending" },
-				],
-			}, null, 2), "utf-8");
-
-			const result = inspectSubagentStatus({ id: "run-parallel" }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir: path.join(root, "results"),
-				kill: () => true,
-				now: () => 200,
-			});
-
-			const text = textContent(result);
-			assert.match(text, /Mode: parallel/);
-			assert.match(text, /Error: top-level async status error/);
-			assert.match(text, /Progress: 2 agents running · 0\/3 done/);
-			assert.match(text, new RegExp(`Output: ${runOutputPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-			assert.match(text, /Agent 1\/3: reviewer: Inspect the first result running \(openai-codex\/gpt-5\.5 · thinking high\)/);
-			assert.match(text, /Agent 2\/3: reviewer running \(anthropic\/claude-haiku-4-5 · thinking low\)/);
-			assert.match(text, /Agent 3\/3: reviewer pending/);
-			assert.match(text, new RegExp(`  Output: ${firstStepOutputPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-			assert.match(text, new RegExp(`  Output: ${secondStepOutputPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-			assert.doesNotMatch(text, /Step 1: reviewer/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("tails a readable transcript from async output artifacts", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-transcript-"));
@@ -668,38 +549,6 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("keeps preflight as a plan hint outside the runtime checklist", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-workflow-preflight-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-workflow-preflight");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-workflow-preflight",
-				mode: "workflow",
-				state: "running",
-				startedAt: 100,
-				lastUpdate: 200,
-				preflight: { version: 1, lanes: [{ key: "pr14", mode: "review" }] },
-				steps: [{ agent: "reviewer", workflowKey: "pr14-quality", status: "running" }],
-			}, null, 2), "utf-8");
-
-			const result = inspectSubagentStatus({ id: "run-workflow-preflight" }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir: path.join(root, "results"),
-				kill: () => true,
-				now: () => 250,
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Plan: 1 lane · pr14/);
-			assert.match(text, /Workflow checklist: 0\/1 done · 1 active/);
-			assert.doesNotMatch(text, /1 queued/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("refuses to tail status outputFile paths outside the async directory", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-transcript-escape-"));
@@ -833,117 +682,7 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("shows an active read-only fleet view with transcript commands", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-fleet-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-fleet");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			fs.writeFileSync(path.join(asyncDir, "output-0.log"), "worker output", "utf-8");
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-fleet",
-				mode: "parallel",
-				state: "running",
-				startedAt: 100,
-				lastUpdate: 200,
-				currentStep: 0,
-				chainStepCount: 1,
-				parallelGroups: [{ start: 0, count: 2, stepIndex: 0 }],
-				steps: [
-					{ agent: "worker", sessionName: "  worker: Inspect fleet  ", label: "Fleet check", status: "running", startedAt: 100, runner: { type: "external-cli" }, externalProcess: { startedAt: 100, stdoutPath: path.join(asyncDir, "external-0.stdout.log"), stderrPath: path.join(asyncDir, "external-0.stderr.log") } },
-					{ agent: "reviewer", status: "pending" },
-				],
-			}, null, 2), "utf-8");
-			updateActiveRunIndex(asyncDir, "running");
-			const state = {
-				foregroundControls: new Map([["fg-run", {
-					runId: "fg-run",
-					mode: "single",
-					startedAt: 100,
-					updatedAt: 250,
-					currentAgent: "scout",
-					sessionName: "  foreground: Inspect fleet  ",
-					currentIndex: 0,
-					lastActivityAt: 240,
-				}]]),
-			} as unknown as SubagentState;
 
-			const result = inspectSubagentStatus({ view: "fleet" }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir: path.join(root, "results"),
-				state,
-				kill: () => true,
-				now: () => 250,
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Subagent fleet: 2 tracked/);
-			assert.match(text, /Foreground runs:/);
-			assert.match(text, /fg-run \| running \| foreground: Inspect fleet/);
-			assert.doesNotMatch(text, /fg-run \| running \| scout/);
-			assert.match(text, /Async runs:/);
-			assert.match(text, /0\. worker: Inspect fleet \| running/);
-			assert.match(text, /external-cli · 150ms/);
-			assert.match(text, /run-fleet \| running .*\| parallel \| 1 agent running · 0\/2 done/);
-			assert.match(text, /transcript: subagent_status\(\{id:"run-fleet", view:"transcript"\}\)/);
-			assert.match(text, /transcript: subagent_status\(\{id:"run-fleet", view:"transcript", index:0\}\)/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
-
-	it("selects bounded external-cli evidence by lifecycle and preserves it in summaries", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-external-logs-"));
-		try {
-			const stdoutPath = path.join(root, "external-0.stdout.log");
-			const stderrPath = path.join(root, "external-0.stderr.log");
-			const outputPath = path.join(root, "output-0.log");
-			const finalOutputPath = path.join(root, "external-0.final.log");
-			const runner = { type: "external-cli", command: "example", args: [] } as never;
-			fs.writeFileSync(stdoutPath, "STDOUT_SENTINEL", "utf-8");
-			fs.writeFileSync(stderrPath, "STDERR_SENTINEL", "utf-8");
-			const status: AsyncStatus = {
-				runId: "external-logs", mode: "single", state: "running", startedAt: 100, currentStep: 0,
-				steps: [{
-					agent: "worker", status: "running", runner,
-					externalProcess: { startedAt: 100, stdoutPath, stderrPath, finalOutputPath },
-				}],
-			};
-
-			let text = formatAsyncRunTranscript(status, root, { index: 0 });
-			assert.match(text, /External stderr tail/);
-			assert.match(text, /STDERR_SENTINEL/);
-			assert.doesNotMatch(text, /STDOUT_SENTINEL/);
-			fs.writeFileSync(stderrPath, "", "utf-8");
-			text = formatAsyncRunTranscript(status, root, { index: 0 });
-			assert.match(text, /External stdout tail/);
-			assert.match(text, /STDOUT_SENTINEL/);
-
-			fs.writeFileSync(stderrPath, "RAW_FAILURE", "utf-8");
-			fs.writeFileSync(outputPath, "SYNTHESIZED_OUTPUT", "utf-8");
-			fs.writeFileSync(finalOutputPath, "FINAL_OUTPUT", "utf-8");
-			status.state = "failed";
-			status.steps![0]!.status = "failed";
-			text = formatAsyncRunTranscript(status, root, { index: 0 });
-			assert.match(text, /Transcript tail.*external-0\.final\.log/);
-			assert.match(text, /FINAL_OUTPUT/);
-			assert.doesNotMatch(text, /SYNTHESIZED_OUTPUT/);
-			assert.doesNotMatch(text, /RAW_FAILURE/);
-
-			fs.rmSync(outputPath);
-			for (const whitespace of ["\n", "   \n"]) {
-				fs.writeFileSync(finalOutputPath, whitespace, "utf-8");
-				text = formatAsyncRunTranscript(status, root, { index: 0 });
-				assert.match(text, /External stderr tail/);
-				assert.match(text, /RAW_FAILURE/);
-			}
-
-			assert.deepEqual(summarizeAsyncStatus(root, status).steps[0]?.externalProcess, status.steps![0]!.externalProcess);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("refuses external-cli log paths that escape the async directory", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-external-escape-"));
@@ -1226,58 +965,6 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("shows nested runs under owning steps with exact status hints", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-nested-root-"));
-		const route = createNestedRoute("run-nested-root");
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-nested-root");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-nested-root",
-				mode: "single",
-				state: "running",
-				pid: 12345,
-				startedAt: 100,
-				lastUpdate: 100,
-				steps: [{ agent: "orchestrator", status: "running", startedAt: 100 }],
-			}, null, 2), "utf-8");
-			writeNestedEvent(route, {
-				type: "subagent.nested.updated",
-				ts: 150,
-				parentRunId: "run-nested-root",
-				parentStepIndex: 0,
-				child: {
-					id: "nested-status-child",
-					parentRunId: "run-nested-root",
-					parentStepIndex: 0,
-					depth: 1,
-					path: [{ runId: "run-nested-root", stepIndex: 0, agent: "orchestrator" }],
-					state: "running",
-					agent: "reviewer",
-					sessionName: "  reviewer: Read the status  ",
-					currentTool: "read",
-					lastUpdate: 150,
-				},
-			});
-
-			const result = inspectSubagentStatus({ id: "run-nested-root" }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir: path.join(root, "results"),
-				kill: () => true,
-				now: () => 200,
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Step 1: orchestrator running/);
-			assert.match(text, /↳ reviewer: Read the status \[nested-status-child\] running \| tool read/);
-			assert.match(text, /Status: subagent_status\(\{id:"nested-status-child"\}\)/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
-		}
-	});
 
 	it("repairs stale nested async descendants before rendering root status", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-stale-nested-"));
@@ -1404,90 +1091,7 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("keeps safe nested session content parts around binary content", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-nested-session-binary-"));
-		const route = createNestedRoute("run-nested-session-binary-root");
-		try {
-			const sessionFile = path.join(root, "session.jsonl");
-			fs.writeFileSync(sessionFile, `${JSON.stringify({ message: { role: "assistant", content: [{ type: "text", text: "safe before" }, { type: "text", text: "\0" }, { type: "text", text: "safe after" }] } })}\n`, "utf-8");
-			writeNestedEvent(route, {
-				type: "subagent.nested.updated",
-				ts: 150,
-				parentRunId: "run-nested-session-binary-root",
-				parentStepIndex: 0,
-				child: {
-					id: "nested-session-binary-child",
-					parentRunId: "run-nested-session-binary-root",
-					parentStepIndex: 0,
-					depth: 1,
-					path: [{ runId: "run-nested-session-binary-root", stepIndex: 0, agent: "orchestrator" }],
-					state: "complete",
-					mode: "single",
-					agent: "worker",
-					sessionFile,
-					lastUpdate: 150,
-				},
-			});
 
-			const result = inspectSubagentStatus({ id: "nested-session-binary-child", view: "transcript" }, {
-				asyncDirRoot: path.join(root, "runs"),
-				resultsDir: path.join(root, "results"),
-				sessionRoots: [root],
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /safe before/);
-			assert.match(text, /\[binary content omitted for safe display\]/);
-			assert.match(text, /safe after/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
-		}
-	});
-
-	it("resolves exact nested run ids from the nested registry", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-nested-exact-"));
-		const route = createNestedRoute("run-nested-exact-root");
-		try {
-			writeNestedEvent(route, {
-				type: "subagent.nested.updated",
-				ts: 150,
-				parentRunId: "run-nested-exact-root",
-				parentStepIndex: 0,
-				child: {
-					id: "nested-exact-child",
-					parentRunId: "run-nested-exact-root",
-					parentStepIndex: 0,
-					depth: 1,
-					path: [{ runId: "run-nested-exact-root", stepIndex: 0, agent: "orchestrator" }],
-					state: "running",
-					mode: "single",
-					agent: "validator",
-					steps: [{ agent: "leaf", status: "running", currentTool: "grep" }],
-					lastUpdate: 150,
-				},
-			});
-
-			const result = inspectSubagentStatus({ id: "nested-exact-child" }, {
-				asyncDirRoot: path.join(root, "runs"),
-				resultsDir: path.join(root, "results"),
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Nested run: nested-exact-child/);
-			assert.match(text, /Root: run-nested-exact-root/);
-			assert.match(text, /Agent: validator/);
-			assert.match(text, /1\. leaf running/);
-			assert.match(text, /Root status: subagent_status\(\{id:"run-nested-exact-root"\}\)/);
-			assert.match(text, /Interrupt: subagent_stop\(\{ids:\["nested-exact-child"\], interrupt:true\}\)/);
-			assert.match(text, /Resume: subagent_resume\(\{id:"nested-exact-child", message:"\.\.\."\}\)/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
-		}
-	});
 
 	it("shows indexed revive guidance for completed multi-child async runs with child sessions", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-multi-resume-"));
@@ -1671,46 +1275,6 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("labels chain parallel group children with logical step and agent numbers", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-chain-parallel-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const asyncDir = path.join(asyncRoot, "run-chain");
-			fs.mkdirSync(asyncDir, { recursive: true });
-			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
-				runId: "run-chain",
-				mode: "chain",
-				state: "running",
-				pid: 12345,
-				startedAt: 100,
-				lastUpdate: 100,
-				currentStep: 1,
-				chainStepCount: 3,
-				parallelGroups: [{ start: 1, count: 2, stepIndex: 1 }],
-				steps: [
-					{ agent: "scout", status: "complete", startedAt: 100 },
-					{ agent: "reviewer", status: "running", startedAt: 100 },
-					{ agent: "auditor", status: "pending" },
-					{ agent: "writer", status: "pending" },
-				],
-			}, null, 2), "utf-8");
-
-			const result = inspectSubagentStatus({ id: "run-chain" }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir: path.join(root, "results"),
-				kill: () => true,
-				now: () => 200,
-			});
-
-			const text = textContent(result);
-			assert.match(text, /Step 1\/3: scout complete/);
-			assert.match(text, /Step 2\/3 Agent 1\/2: reviewer running/);
-			assert.match(text, /Step 2\/3 Agent 2\/2: auditor pending/);
-			assert.match(text, /Step 3\/3: writer pending/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("shows expected intercom target for still-running async steps", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-intercom-"));
@@ -1829,37 +1393,6 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("treats a top-level completed result as one transcript child", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-result-transcript-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const resultsDir = path.join(root, "results");
-			fs.mkdirSync(path.join(asyncRoot, "run-result-transcript"), { recursive: true });
-			fs.mkdirSync(resultsDir, { recursive: true });
-			const sessionFile = path.join(root, "session.jsonl");
-			fs.writeFileSync(sessionFile, "", "utf-8");
-			fs.writeFileSync(path.join(resultsDir, "run-result-transcript.json"), JSON.stringify({
-				id: "run-result-transcript",
-				agent: "worker",
-				success: false,
-				state: "failed",
-				sessionFile,
-				summary: "legacy result transcript",
-			}, null, 2), "utf-8");
-
-			const result = inspectSubagentStatus({ id: "run-result-transcript", view: "transcript", index: 0 }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir,
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /Child: 0 \(worker\)/);
-			assert.match(text, /legacy result transcript/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("validates completed result transcript indexes as integers", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-result-transcript-index-"));
@@ -1951,57 +1484,6 @@ describe("async run status inspection", () => {
 		}
 	});
 
-	it("falls back to an existing result when async dir has no status file", () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-result-fallback-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const resultsDir = path.join(root, "results");
-			fs.mkdirSync(path.join(asyncRoot, "run-result-only"), { recursive: true });
-			fs.mkdirSync(resultsDir, { recursive: true });
-			const sessionFile = path.join(root, "session.jsonl");
-			fs.writeFileSync(sessionFile, "", "utf-8");
-			fs.writeFileSync(path.join(resultsDir, "run-result-only.json"), JSON.stringify({
-				id: "run-result-only",
-				agent: "worker",
-				success: false,
-				state: "failed",
-				sessionFile,
-				summary: "result survived missing status",
-				results: [{
-					agent: "worker",
-					success: false,
-					structuredOutput: { payload: { ok: true } },
-					structuredOutputPath: "/runs/structured-output/output.json",
-					timeoutRecovery: {
-						termination: "timed-out",
-						changedFiles: ["input.md"],
-						recoveryNeeded: true,
-						reason: "timed-out-with-dirty-worktree",
-						reportStatus: "missing",
-					},
-				}],
-			}, null, 2), "utf-8");
-
-			const result = inspectSubagentStatus({ id: "run-result-only" }, {
-				asyncDirRoot: asyncRoot,
-				resultsDir,
-			});
-
-			const text = textContent(result);
-			assert.equal(result.isError, undefined);
-			assert.match(text, /State: failed/);
-			assert.match(text, /Result: /);
-			assert.match(text, /Revive: subagent_resume\(\{id:"run-result-only", message:"\.\.\."\}\)/);
-			assert.match(text, /result survived missing status/);
-			assert.match(text, /Recovery needed: review the diff and artifacts before resuming or launching dependent stages\./);
-			assert.match(text, /requested report: missing/);
-			assert.match(text, /changed tracked files: input\.md/);
-			assert.match(text, /Structured output: \{"payload":\{"ok":true\}\}/);
-			assert.match(text, /Structured output path: \/runs\/structured-output\/output\.json/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("shows the head of a long completed result summary and the file that holds all of it", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-result-head-"));

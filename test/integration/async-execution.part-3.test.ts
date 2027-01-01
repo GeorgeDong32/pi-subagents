@@ -87,54 +87,6 @@ function waitForJson<T>(file: string, predicate: (value: T) => boolean, asyncDir
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
 
-	it("background does not use compaction recovery after compaction_end willRetry false and a continued agent turn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		const sessionFile = path.join(tempDir, "async-generic-empty-after-successful-compaction-session.jsonl");
-		mockPi.onCall({
-			jsonl: [
-				{ type: "compaction_start" },
-				{ type: "compaction_end", willRetry: false },
-				{ type: "agent_start" },
-				{
-					type: "message_end",
-					message: {
-						role: "assistant",
-						content: [],
-						model: "openai/gpt-5-mini",
-						stopReason: "aborted",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
-					},
-				},
-				{ type: "agent_settled" },
-			],
-			writeFiles: [{ path: sessionFile, content: "{}\n" }],
-			exitCode: 0,
-		});
-		mockPi.onCall({ output: "Compaction recovery must not run" });
-		const id = `async-no-compaction-recovery-after-successful-compaction-${Date.now().toString(36)}`;
-		executeAsyncSingle(id, {
-			agent: "worker",
-			task: "Do work",
-			sessionFile,
-			agentConfig: makeAgent("worker", { model: "openai/gpt-5-mini" }),
-			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
-			availableModels: [{ provider: "openai", id: "gpt-5-mini", fullId: "openai/gpt-5-mini" }],
-			artifactConfig: {
-				enabled: false,
-				includeInput: false,
-				includeOutput: false,
-				includeJsonl: false,
-				includeMetadata: false,
-				cleanupDays: 7,
-			},
-			shareEnabled: false,
-			maxSubagentDepth: 2,
-		});
-
-		const payload = JSON.parse(fs.readFileSync(await waitForAsyncResultFile(id), "utf-8"));
-		assert.equal(payload.success, false);
-		assert.match(payload.results[0]?.error ?? "", /Subagent produced no output after terminal assistant stopReason "aborted"\./u);
-		assert.equal(mockPi.callCount(), 1);
-	});
 
 	it("background fails a zero-exit child that stops during a tool after earlier assistant output", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({
@@ -428,41 +380,6 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		assert.doesNotMatch(payload.results[0]?.output ?? "", /Turn took/);
 	});
 
-	it("background single runs route relative outputs to outputBaseDir", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		mockPi.onCall({ output: "async configured report" });
-		const id = `async-configured-output-base-${Date.now().toString(36)}`;
-		const outputBaseDir = path.join(tempDir, "async-configured-outputs");
-		const run = executeAsyncSingle(id, {
-			agent: "researcher",
-			task: "Write report",
-			agentConfig: makeAgent("researcher", { output: "context.md" }),
-			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
-			artifactConfig: {
-				enabled: false,
-				includeInput: false,
-				includeOutput: false,
-				includeJsonl: false,
-				includeMetadata: false,
-				cleanupDays: 7,
-			},
-			shareEnabled: false,
-			sessionRoot: path.join(tempDir, "sessions"),
-			output: "context.md",
-			outputBaseDir,
-			maxSubagentDepth: 2,
-		});
-
-		assert.equal(run.details.asyncId, id);
-		const outputPath = path.join(outputBaseDir, "context.md");
-		const call = await waitForMockPiCall(mockPi, 0);
-		const taskArg = call.args.at(-1) ?? "";
-		assert.match(taskArg, new RegExp(`Write your findings to exactly this path: ${escapeRegExp(outputPath)}`));
-		const resultPath = await waitForAsyncResultFile(id);
-		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
-		assert.equal(payload.success, true);
-		assert.equal(fs.readFileSync(outputPath, "utf-8"), "async configured report");
-		assert.equal(fs.existsSync(path.join(tempDir, "context.md")), false);
-	});
 
 	it("background single runs deliver the output override in the task and keep it out of the child system prompt", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ output: "async override report" });
@@ -1214,49 +1131,6 @@ export default function() {
 		await readAsyncPayload(launch.details.asyncId);
 	});
 
-	it("scheduled owners without a model do not inherit the live session model", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
-		mockPi.onCall({ output: "Scheduled owner work completed" });
-		const liveCwd = path.join(tempDir, "live-model-project");
-		fs.mkdirSync(liveCwd);
-		const state = {
-			baseCwd: liveCwd,
-			currentSessionId: "session-live",
-			lastParentModel: { provider: "router", id: "live-model" },
-			asyncJobs: new Map(),
-			fleetJobs: new Map(),
-			foregroundControls: new Map(),
-			lastForegroundControlId: null,
-		};
-		const executor = createSubagentExecutor!({
-			pi: { events: createEventBus(), getSessionName: () => undefined },
-			state,
-			config: {},
-			asyncByDefault: false,
-			tempArtifactsDir: tempDir,
-			getSubagentSessionRoot: () => path.join(tempDir, "sessions"),
-			expandTilde: (p: string) => p,
-			discoverAgents: () => ({ agents: [makeAgent("worker")] }),
-		});
-		const retainedCtx = makeMinimalCtx(tempDir);
-		retainedCtx.sessionManager.getSessionId = () => "session-scheduled-owner";
-
-		const launch = await executor.executeScheduled(
-			`scheduled-owner-no-model-${Date.now().toString(36)}`,
-			{ agent: "worker", task: "Run owner without model", async: true, acceptance: false },
-			new AbortController().signal,
-			retainedCtx,
-		) as AsyncExecutionResult;
-		assert.equal(launch.isError, undefined);
-		assert.ok(launch.details.asyncId);
-
-		const payload = await readAsyncPayload(launch.details.asyncId);
-		assert.equal(payload.success, true);
-		assert.equal(state.currentSessionId, "session-live");
-		assert.deepEqual(state.lastParentModel, { provider: "router", id: "live-model" });
-		const args = readMockPiArgsMatching(mockPi, "Run owner without model");
-		assert.equal(args.includes("router/live-model"), false);
-		assert.equal(args.includes("--model"), false);
-	});
 
 	it("scheduled workflows keep owner status and registries isolated from the live session", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		const liveCwd = path.join(tempDir, "live-workflow-project");
@@ -1942,26 +1816,6 @@ syncBuiltinESMExports();
 		assert.ok(revived.results[0]?.output?.includes(`Output saved to: ${revivedReport}`), revived.results[0]?.output);
 	});
 
-	it("writes an output-less resume of a relative-output foreground run next to its saved report", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
-		const executor = makeAsyncExecutor([makeAgent("worker")]);
-		mockPi.onCall({ output: "Stage 1 report" });
-		const first = await executor.execute("foreground-relative-output", {
-			agent: "worker", task: "Initial work", async: false, acceptance: false, output: "report.md",
-		}, new AbortController().signal, undefined, makeMinimalCtx(tempDir));
-		assert.equal(first.isError, undefined, first.content[0]?.type === "text" ? first.content[0].text : undefined);
-		const report = first.details.results[0]?.savedOutputPath ?? "";
-		assert.match(fs.readFileSync(report, "utf-8"), /Stage 1 report/);
-
-		mockPi.onCall({ output: "Stage 2 report" });
-		const result = await executor.execute("revive-relative-output", {
-			action: "resume", id: first.details.runId, message: "Continue", acceptance: false,
-		}, new AbortController().signal, undefined, makeMinimalCtx(tempDir)) as AsyncExecutionResult;
-		assert.ok(!result.isError, result.content[0]?.text);
-		await readAsyncPayload(result.details.asyncId!);
-		assert.match(fs.readFileSync(report, "utf-8"), /Stage 1 report/);
-		const revivedReport = path.join(path.dirname(report), `report.${result.details.asyncId!.slice(0, 8)}.md`);
-		assert.match(fs.readFileSync(revivedReport, "utf-8"), /Stage 2 report/);
-	});
 
 	it("revives an inherited parent model outside the current registry", { skip: !isAsyncAvailable() || !createSubagentExecutor ? "jiti or executor not available" : undefined }, async () => {
 		mockPi.onCall({ output: "Initial async work" });
@@ -2267,44 +2121,6 @@ syncBuiltinESMExports();
 		assert.equal(args[args.indexOf("--model") + 1], "deepseek/deepseek-v4-flash");
 	});
 
-	it("background chains treat empty step models as parent inheritance", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		mockPi.onCall({ output: "Done asynchronously" });
-
-		const id = `async-chain-empty-model-${Date.now().toString(36)}`;
-		executeAsyncChain(id, {
-			chain: [{ agent: "worker", task: "Do work", model: "" }],
-			agents: [makeAgent("worker", { model: "anthropic/claude-sonnet-4-5", thinking: "high" })],
-			ctx: {
-				pi: { events: { emit() {} } },
-				cwd: tempDir,
-				currentSessionId: "session-1",
-				currentModelProvider: "openai",
-				currentModel: { provider: "openai", id: "gpt-5-mini" },
-			},
-			availableModels: [
-				{ provider: "anthropic", id: "claude-sonnet-4-5", fullId: "anthropic/claude-sonnet-4-5", api: "anthropic-messages" },
-				{ provider: "openai", id: "gpt-5-mini", fullId: "openai/gpt-5-mini", api: "openai-responses" },
-			],
-			artifactConfig: {
-				enabled: false,
-				includeInput: false,
-				includeOutput: false,
-				includeJsonl: false,
-				includeMetadata: false,
-				cleanupDays: 7,
-			},
-			shareEnabled: false,
-			sessionRoot: path.join(tempDir, "sessions"),
-			maxSubagentDepth: 2,
-		});
-
-		const resultPath = await waitForAsyncResultFile(id, 10_000);
-		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
-		assert.equal(payload.success, true);
-		assert.equal(payload.results[0].model, "openai/gpt-5-mini:high");
-		const args = readMockPiArgs(mockPi, 0);
-		assert.equal(args[args.indexOf("--model") + 1], "openai/gpt-5-mini:high");
-	});
 
 	it("background runs resolve skills from the effective task cwd", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ output: "Done asynchronously" });

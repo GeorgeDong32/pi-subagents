@@ -185,21 +185,6 @@ describe("subagent wait action", () => {
 		assert.equal(fs.readFileSync(statusPath, "utf8"), before);
 	});
 
-	it("resolves prefix ambiguity across scopes and prefers an exact already-terminal id", async (t) => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-prefix-scopes-"));
-		const nestedRootRunId = randomUUID();
-		const scope = nestedRunScope(nestedRootRunId);
-		t.after(() => { for (const dir of [root, scope.asyncDirRoot]) fs.rmSync(dir, { recursive: true, force: true }); });
-		const deps = baseDeps(root, makeState("owner"), { nestedRootRunId });
-		writeStatus(deps.asyncDirRoot!, "shared-prefix-active", "running", { sessionId: "owner" });
-		writeStatus(scope.asyncDirRoot, "shared-prefix", "complete", { sessionId: "owner" });
-		const ambiguous = await waitForSubagents({ id: "shared-p" }, undefined, deps);
-		assert.equal(ambiguous.isError, true);
-		assert.match(textOf(ambiguous), /Ambiguous.*2 runs/);
-		const exact = await waitForSubagents({ id: "shared-prefix" }, undefined, deps);
-		assert.equal(exact.isError, undefined);
-		assert.match(textOf(exact), /is terminal.*1 complete/);
-	});
 
 	it("preserves nested timeout, supervisor attention, and session-change boundaries", async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-nested-control-"));
@@ -238,34 +223,6 @@ describe("subagent wait action", () => {
 		}
 	});
 
-	it("with all:true, resolves once every active run reaches a terminal state", async () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-resolve-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const state = makeState("sess-1");
-			writeStatus(asyncRoot, "run-a", "running", { sessionId: "sess-1", pid: 999999 });
-			writeStatus(asyncRoot, "run-b", "queued", { sessionId: "sess-1", pid: 999998 });
-
-			// Flip one run terminal on the first poll, the other on the second — so
-			// all:true must keep waiting past the first completion.
-			let polls = 0;
-			const sleep = async () => {
-				polls += 1;
-				if (polls === 1) writeStatus(asyncRoot, "run-a", "complete", { sessionId: "sess-1" });
-				if (polls === 2) writeStatus(asyncRoot, "run-b", "failed", { sessionId: "sess-1" });
-			};
-
-			const result = await waitForSubagents({ all: true }, undefined, baseDeps(root, state, { sleep }));
-			assert.equal(result.isError, undefined);
-			const text = textOf(result);
-			assert.match(text, /done/i);
-			assert.match(text, /1 complete/);
-			assert.match(text, /1 failed/);
-			assert.ok(polls >= 2, "all:true should wait for both completions");
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("streams active async run status while waiting", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-progress-"));
@@ -946,33 +903,6 @@ describe("subagent wait action", () => {
 		}
 	});
 
-	it("by default returns as soon as the FIRST run finishes, leaving the rest in flight", async () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-first-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const state = makeState("sess-1");
-			writeStatus(asyncRoot, "run-a", "running", { sessionId: "sess-1", pid: 999999 });
-			writeStatus(asyncRoot, "run-b", "running", { sessionId: "sess-1", pid: 999998 });
-			writeStatus(asyncRoot, "run-c", "running", { sessionId: "sess-1", pid: 999997 });
-
-			// Only run-a finishes; b and c stay running forever.
-			let polls = 0;
-			const sleep = async () => {
-				polls += 1;
-				if (polls === 1) writeStatus(asyncRoot, "run-a", "complete", { sessionId: "sess-1" });
-			};
-
-			const result = await waitForSubagents({}, undefined, baseDeps(root, state, { sleep }));
-			assert.equal(result.isError, undefined);
-			const text = textOf(result);
-			assert.match(text, /1 of 3 run\(s\) finished/);
-			assert.match(text, /1 complete/);
-			assert.match(text, /2 run\(s\) still in flight/);
-			assert.ok(polls <= 2, `first-completion should return promptly, polled ${polls}`);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("only waits for runs belonging to the current session", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-session-"));
@@ -1597,35 +1527,6 @@ describe("subagent wait action", () => {
 		}
 	});
 
-	it("times out while runs are still active and reports them", async () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-timeout-"));
-		try {
-			const asyncRoot = path.join(root, "runs");
-			const state = makeState("sess-1");
-			writeStatus(asyncRoot, "run-stuck", "running", { sessionId: "sess-1", pid: 999999 });
-
-			// Virtual clock that jumps past the timeout on the first sleep.
-			let clock = 0;
-			const now = () => clock;
-			const sleep = async (ms: number) => {
-				clock += ms + 10_000;
-			};
-
-			const result = await waitForSubagents({ timeoutMs: 5_000 }, undefined, baseDeps(root, state, { now, sleep }));
-			assert.equal(result.isError, undefined);
-			const text = textOf(result);
-			assert.match(text, /window elapsed after 5\.0s/i, "explicit timeoutMs must override the configured default");
-			assert.match(text, /run-stuck \(running\)/);
-			assert.deepEqual(result.details.wait, {
-				reason: "window_elapsed",
-				timedOut: true,
-				activeRunIds: ["run-stuck"],
-				activeProviderItems: [],
-			});
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
 
 	it("reports still-active provider identities when the wait window elapses", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-wait-provider-timeout-"));

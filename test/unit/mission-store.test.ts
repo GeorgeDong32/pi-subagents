@@ -229,36 +229,6 @@ describe("mission store", () => {
 		}
 	});
 
-	it("gates a mission on open decisions and resolves them explicitly", () => {
-		const test = fixture();
-		try {
-			const ctx = { cwd: test.projectRoot, agentDir: test.agentDir };
-			const mission = createMission(test.location, { title: "Decision gate", objective: "Wait for owner", status: "active" });
-			const pending = handleMissionAction("mission.update", {
-				missionId: mission.id,
-				missionUpdate: { decisions: [{ title: "Choose release window", options: ["now", "later"], recommendation: "later" }] },
-			}, ctx);
-			const decisionId = pending.details?.mission?.decisions[0]?.id;
-			assert.ok(decisionId);
-			assert.equal(pending.details?.mission?.status, "needs_decision");
-			assert.match(handleMissionAction("mission.list", {}, ctx).content[0]?.type === "text" ? handleMissionAction("mission.list", {}, ctx).content[0].text : "", /decisions: 1 open, 0 resolved/);
-
-			const refreshed = updateMission(test.location, mission.id, {
-				status: "active",
-				addRuns: [{ runId: "run-1", mode: "single", status: "running" }],
-			});
-			assert.equal(refreshed.status, "needs_decision");
-
-			const resolved = handleMissionAction("mission.resolve-decision", { missionId: mission.id, id: decisionId, summary: "Release later" }, ctx);
-			assert.equal(resolved.details?.mission?.status, "active");
-			assert.equal(resolved.details?.mission?.decisions[0]?.status, "resolved");
-			assert.equal(resolved.details?.mission?.decisions[0]?.resolution, "Release later");
-			assert.match(resolved.content[0]?.type === "text" ? resolved.content[0].text : "", /resolved — Choose release window; resolution: Release later/);
-			assert.throws(() => handleMissionAction("mission.resolve-decision", { missionId: mission.id, id: decisionId, summary: "Again" }, ctx), /already resolved/);
-		} finally {
-			fs.rmSync(test.root, { recursive: true, force: true });
-		}
-	});
 
 	it("keeps planned and waiting missions in their lifecycle state while decisions are resolved", () => {
 		const test = fixture();

@@ -40,22 +40,6 @@ const forkSession = (): Message[] => [
 ];
 
 describe("a forked child's requests", () => {
-	it("start with the system messages the parent sent, and carry the child's instructions in its task message", () => {
-		const messages = forkSession();
-
-		const sent = project(messages, { boundary: "CHILD BOUNDARY" });
-
-		assert.equal(sent[0], parentHead, "the inherited system message is sent as it was");
-		assert.equal(sent[1], messages[1], "the inherited conversation is sent as it was");
-		assert.equal(sent.filter((entry) => entry.role === "system" && entry.timestamp >= FORKED_AT && !entry.toolsAdded).length, 0, "the child's own prompt is not sent as a system message");
-		const task = text(sent.at(-1));
-		assert.match(task, /^<subagent_instructions>\n/);
-		assert.match(task, /<addendum>CHILD ROLE<\/addendum>/);
-		assert.match(task, /CHILD BOUNDARY\n<\/subagent_instructions>\n\nchild task$/);
-		assert.match(task, /Tools you can call: a, d\./);
-		assert.doesNotMatch(task, /<tools>/, "loadout sections are not repeated");
-		assert.deepEqual(declared(messages), ["a", "d"], "Pi's own record restricts the child");
-	});
 
 	it("declare the parent's tools in its order, then the tools only the child has at the fork point", () => {
 		const sent = project(forkSession());

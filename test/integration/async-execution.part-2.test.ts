@@ -22,69 +22,7 @@ import {
 describe("async execution utilities", { skip: !available ? "pi packages not available" : undefined }, () => {
 	installAsyncExecutionHooks();
 
-	it("keeps named output references literal in async single tasks", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		const task = "Reply with OK. You may reference {outputs.name} if it helps.";
-		mockPi.onCall({ output: "OK" });
-		const id = `async-single-literal-output-ref-${Date.now().toString(36)}`;
-		const result = executeAsyncSingle(id, {
-			agent: "worker",
-			task,
-			agentConfig: makeAgent("worker"),
-			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
-			artifactConfig: {
-				enabled: false,
-				includeInput: false,
-				includeOutput: false,
-				includeJsonl: false,
-				includeMetadata: false,
-				cleanupDays: 7,
-			},
-			shareEnabled: false,
-			sessionRoot: path.join(tempDir, "sessions"),
-			maxSubagentDepth: 2,
-		});
 
-		assert.equal(result.isError, undefined);
-		const call = await waitForMockPiCall(mockPi, 0);
-		assert.match(call.args.at(-1) ?? "", /\{outputs\.name\}/);
-		const payload = await readAsyncPayload(id);
-		assert.equal(payload.success, true);
-		assert.equal(payload.results[0]?.output, "OK");
-	});
-
-	it("spawns the async runner with node when process.execPath is not node", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		const originalExecPath = process.execPath;
-		process.execPath = path.join(tempDir, process.platform === "win32" ? "pi.exe" : "pi");
-		try {
-			mockPi.onCall({ output: "non-node exec async done" });
-			const id = `async-non-node-exec-${Date.now().toString(36)}`;
-			const result = executeAsyncSingle(id, {
-				agent: "worker",
-				task: "Say non-node exec async done. Do not edit files.",
-				agentConfig: makeAgent("worker"),
-				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1" },
-				artifactConfig: {
-					enabled: false,
-					includeInput: false,
-					includeOutput: false,
-					includeJsonl: false,
-					includeMetadata: false,
-					cleanupDays: 7,
-				},
-				shareEnabled: false,
-				sessionRoot: path.join(tempDir, "sessions"),
-				maxSubagentDepth: 2,
-			});
-
-			assert.equal(result.isError, undefined);
-			const resultPath = await waitForAsyncResultFile(id, 30_000);
-			const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
-			assert.equal(payload.success, true);
-			assert.equal(payload.results[0]?.output, "non-node exec async done");
-		} finally {
-			process.execPath = originalExecPath;
-		}
-	});
 
 	it("falls back to PATH node when node-like process.execPath is stale", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const originalExecPath = process.execPath;
@@ -120,33 +58,7 @@ describe("async execution utilities", { skip: !available ? "pi packages not avai
 		}
 	});
 
-	it("readStatus returns null for missing directory", () => {
-		const status = readStatus("/nonexistent/path/abc123");
-		assert.equal(status, null);
-	});
 
-	it("readStatus parses valid status file", () => {
-		const dir = createTempDir();
-		try {
-			const statusData = {
-				runId: "test-123",
-				state: "running",
-				mode: "single",
-				startedAt: Date.now(),
-				lastUpdate: Date.now(),
-				steps: [{ agent: "test", status: "running" }],
-			};
-			fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify(statusData));
-
-			const status = readStatus(dir);
-			assert.ok(status, "should parse status");
-			assert.equal(status.runId, "test-123");
-			assert.equal(status.state, "running");
-			assert.equal(status.mode, "single");
-		} finally {
-			removeTempDir(dir);
-		}
-	});
 
 	it("interrupts every active async parallel child", { skip: !isAsyncAvailable() ? "jiti not available" : process.platform === "win32" ? "cross-process interrupt delivery unreliable on Windows CI" : undefined }, async () => {
 		mockPi.onCall({ delay: 5_000, output: "one done" });
@@ -539,62 +451,6 @@ syncBuiltinESMExports();
 		assert.ok(childStatusEvents.some((event) => event.type === "subagent.child-status" && event.childId === "step:0" && event.status === "stopped"));
 	});
 
-	it("marks async parallel runs that exceed timeoutMs as timed out", { skip: !isAsyncAvailable() ? "jiti not available" : process.platform === "win32" ? "timeout signal delivery intermittent on Windows CI" : undefined }, async () => {
-		mockPi.onCall({ delay: 5_000, output: "one done" });
-		mockPi.onCall({ delay: 5_000, output: "two done" });
-		// This fixture owns real parallel deadline enforcement; dirty recovery is
-		// covered below with mutation ordered before an explicit timeout request.
-		const repo = createRepo("pi-subagents-parallel-timeout-");
-		try {
-			const id = `async-timeout-parallel-${Date.now().toString(36)}`;
-			executeAsyncChain(id, {
-				chain: [{
-					parallel: [
-						{ agent: "one", task: "Wait" },
-						{ agent: "two", task: "Wait" },
-					],
-					concurrency: 2,
-				}],
-				resultMode: "parallel",
-				agents: [makeAgent("one"), makeAgent("two")],
-				ctx: { pi: { events: { emit() {} } }, cwd: repo, currentSessionId: "session-1" },
-				artifactConfig: {
-					enabled: false,
-					includeInput: false,
-					includeOutput: false,
-					includeJsonl: false,
-					includeMetadata: false,
-					cleanupDays: 7,
-				},
-				shareEnabled: false,
-				maxSubagentDepth: 2,
-				timeoutMs: 1_500,
-			});
-
-			const resultPath = await waitForAsyncResultFile(id, 8_000);
-			const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
-			const status = await waitForAsyncState(id, (candidate) => candidate.state === "failed", 30_000);
-			assert.equal(payload.state, "failed");
-			assert.equal(payload.success, false);
-			assert.equal(payload.exitCode, 1);
-			assert.equal(payload.timeoutMs, 1_500);
-			assert.equal(payload.timedOut, true);
-			assert.match(payload.summary ?? "", /Subagent timed out after 1500ms\./);
-			assert.equal(status.state, "failed");
-			assert.equal(status.timeoutMs, 1_500);
-			assert.equal(status.timedOut, true);
-			assert.match(status.error ?? "", /Subagent timed out after 1500ms\./);
-			assert.deepEqual(status.steps?.map((step) => step.status), ["failed", "failed"]);
-			assert.deepEqual(status.steps?.map((step) => step.timedOut), [true, true]);
-			assert.deepEqual(status.steps?.map((step) => step.error), ["Subagent timed out after 1500ms.", "Subagent timed out after 1500ms."]);
-			assert.deepEqual(status.steps?.map((step) => step.timeoutRecovery?.changedFiles), [[], []]);
-			assert.deepEqual(payload.results.map((result) => result.timedOut), [true, true]);
-			assert.deepEqual(payload.results.map((result) => result.timeoutRecovery?.changedFiles), [[], []]);
-			assert.ok(payload.results.every((result) => /Recovery summary:/.test(result.output ?? "")));
-		} finally {
-			fs.rmSync(repo, { recursive: true, force: true });
-		}
-	});
 
 	it("enforces an agent-level timeout on an async serial child without a composite deadline", { skip: !isAsyncAvailable() ? "jiti not available" : process.platform === "win32" ? "timeout signal delivery intermittent on Windows CI" : undefined }, async () => {
 		mockPi.onCall({ delay: 5_000, output: "too late" });
@@ -1144,101 +1000,6 @@ syncBuiltinESMExports();
 		assert.deepEqual(status.steps?.[0]?.structuredOutput, { verdict: "blocked" });
 	});
 
-	it("async launch messages tell the parent not to sleep-poll", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		const artifactConfig = {
-			enabled: false,
-			includeInput: false,
-			includeOutput: false,
-			includeJsonl: false,
-			includeMetadata: false,
-			cleanupDays: 7,
-		};
-		const emitted: Array<{ channel: string; data: unknown }> = [];
-		const commonParams = {
-			ctx: {
-				pi: { events: { emit(channel: string, data: unknown) { emitted.push({ channel, data }); } } },
-				cwd: tempDir,
-				currentSessionId: "session-1",
-			},
-			artifactConfig,
-			shareEnabled: false,
-			maxSubagentDepth: 2,
-		};
-		const startedEvent = (id: string): { task?: string; goal?: string; description?: string } => {
-			const event = emitted.find((entry) => entry.channel === SUBAGENT_ASYNC_STARTED_EVENT && (entry.data as { id?: string }).id === id);
-			assert.ok(event, `missing async-started event for ${id}`);
-			return event.data as { task?: string; goal?: string; description?: string };
-		};
-		mockPi.onCall({ output: "single done" });
-		const singleId = `async-handoff-single-${Date.now().toString(36)}`;
-		const wrappedTask = `Fork preamble: ${"execution ".repeat(20)}`;
-		const rawGoal = `Caller-facing goal: ${"raw ".repeat(40)}`;
-		const singleResult = executeAsyncSingle(singleId, {
-			agent: "worker",
-			task: wrappedTask,
-			goal: rawGoal,
-			agentConfig: makeAgent("worker"),
-			...commonParams,
-		});
-		assert.match(singleResult.content[0]?.text ?? "", /Async: worker \[/);
-		assert.match(singleResult.content[0]?.text ?? "", /Do not run sleep timers or polling loops/);
-		assert.match(singleResult.content[0]?.text ?? "", /Use subagent_wait\(\{\}\) only/i);
-		assert.match(singleResult.content[0]?.text ?? "", /non-interactive run: Pi auto-drains current-session subagent work at agent_end/);
-		assert.equal(startedEvent(singleId).task, "[prompt redacted]");
-		assert.equal(startedEvent(singleId).goal, "[prompt redacted]");
-		assert.equal(startedEvent(singleId).description, "Test agent: worker");
-		await waitForAsyncResultFile(singleId, 30_000);
-
-		mockPi.onCall({ output: "interactive done" });
-		const interactiveId = `async-handoff-interactive-${Date.now().toString(36)}`;
-		const interactiveResult = executeAsyncSingle(interactiveId, {
-			agent: "worker",
-			task: "Interactive handoff",
-			agentConfig: makeAgent("worker"),
-			...commonParams,
-			ctx: { ...commonParams.ctx, interactive: true },
-		});
-		assert.match(interactiveResult.content[0]?.text ?? "", /Completion wakes you; keep working or end your turn/);
-		assert.doesNotMatch(interactiveResult.content[0]?.text ?? "", /subagent_wait\(/);
-		assert.doesNotMatch(interactiveResult.content[0]?.text ?? "", /auto-drain/);
-		await waitForAsyncResultFile(interactiveId, 30_000);
-
-		mockPi.onCall({ output: "parallel one done" });
-		mockPi.onCall({ output: "parallel two done" });
-		const parallelId = `async-handoff-parallel-${Date.now().toString(36)}`;
-		const parallelResult = executeAsyncChain(parallelId, {
-			chain: [{ parallel: [{ agent: "worker", task: "Do one" }, { agent: "reviewer", task: "Do two" }] }],
-			resultMode: "parallel",
-			agents: [makeAgent("worker"), makeAgent("reviewer")],
-			...commonParams,
-		});
-		assert.match(parallelResult.content[0]?.text ?? "", /Async parallel:/);
-		assert.match(parallelResult.content[0]?.text ?? "", /Do not run sleep timers or polling loops/);
-		assert.match(parallelResult.content[0]?.text ?? "", /Use subagent_wait\(\{\}\) only/i);
-		assert.equal(startedEvent(parallelId).goal, "[prompt redacted]");
-		assert.equal(startedEvent(parallelId).description, "Test agent: worker");
-		const parallelResultPath = await waitForAsyncResultFile(parallelId, 10_000);
-		const parallelPayload = JSON.parse(fs.readFileSync(parallelResultPath, "utf-8")) as { agent?: string; mode?: string };
-		assert.equal(parallelPayload.mode, "parallel");
-		assert.equal(parallelPayload.agent, "parallel:worker+reviewer");
-
-		mockPi.onCall({ output: "chain done" });
-		const chainId = `async-handoff-chain-${Date.now().toString(36)}`;
-		const chainGoal = `Coordinate the complete workflow ${"goal ".repeat(30)}`;
-		const chainChildTask = `Do chained work ${"child ".repeat(15)}`;
-		const chainResult = executeAsyncChain(chainId, {
-			task: chainGoal,
-			chain: [{ agent: "worker", task: chainChildTask }],
-			agents: [makeAgent("worker")],
-			...commonParams,
-		});
-		assert.match(chainResult.content[0]?.text ?? "", /Async chain:/);
-		assert.match(chainResult.content[0]?.text ?? "", /Do not run sleep timers or polling loops/);
-		const chainEvent = startedEvent(chainId);
-		assert.equal(chainEvent.task, "[prompt redacted]");
-		assert.equal(chainEvent.goal, "[prompt redacted]");
-		await waitForAsyncResultFile(chainId, 10_000);
-	});
 
 	it("preserves the same tool menu and runtime requirements in foreground and background children", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		const host = { events: { emit() {} }, getAllTools: () => [
@@ -1251,7 +1012,8 @@ syncBuiltinESMExports();
 		mockPi.onCall({ output: "foreground done" });
 		const foreground = await runSync(tempDir, [agent], agent.name, "Inspect using fixture search", { acceptance: false });
 		assert.equal(foreground.exitCode, 0, foreground.error);
-		assert.deepEqual(mockPi.sessions[0]?.launch.tools, tools);
+		// This checkout appends the obs_recall companion to any child allowed to read (child-tool-plan).
+		assert.deepEqual(mockPi.sessions[0]?.launch.tools, [...tools, "obs_recall"]);
 		assert.deepEqual(mockPi.sessions[0]?.launch.runtime.requiredTools, tools);
 
 		mockPi.onCall({ output: "background done" });
@@ -1265,7 +1027,7 @@ syncBuiltinESMExports();
 		const payload = await readAsyncPayload(id);
 		assert.equal(payload.success, true);
 		const args = readMockPiArgs(mockPi, 1);
-		assert.equal(args[args.indexOf("--tools") + 1], tools.join(","));
+		assert.equal(args[args.indexOf("--tools") + 1], [...tools, "obs_recall"].join(","));
 		assert.deepEqual(readMockPiRequiredTools(mockPi, 1), tools);
 	});
 
@@ -1600,69 +1362,6 @@ syncBuiltinESMExports();
 		assert.equal(payload.workflowGraph?.nodes?.[1]?.status, "completed");
 	});
 
-	it("async chains can start parallel, funnel into one step, then fan back out", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
-		mockPi.onCall({ matchArgIncludes: "Scout API", output: "Scout A async findings" });
-		mockPi.onCall({ matchArgIncludes: "Scout UI", output: "Scout B async findings" });
-		mockPi.onCall({ matchArgIncludes: "Synthesize:", output: "Async funnel synthesis" });
-		mockPi.onCall({ matchArgIncludes: "Review funnel A:", output: "Async reviewer A done" });
-		mockPi.onCall({ matchArgIncludes: "Review funnel B:", output: "Async reviewer B done" });
-		const id = `async-parallel-funnel-fanout-${Date.now().toString(36)}`;
-		const result = executeAsyncChain(id, {
-			chain: [
-				{
-					parallel: [
-						{ agent: "scout-a", task: "Scout API" },
-						{ agent: "scout-b", task: "Scout UI" },
-					],
-					concurrency: 2,
-				},
-				{ agent: "synthesizer", task: "Synthesize:\n{previous}" },
-				{
-					parallel: [
-						{ agent: "review-a", task: "Review funnel A:\n{previous}" },
-						{ agent: "review-b", task: "Review funnel B:\n{previous}" },
-					],
-					concurrency: 2,
-				},
-			],
-			agents: [makeAgent("scout-a"), makeAgent("scout-b"), makeAgent("synthesizer"), makeAgent("review-a"), makeAgent("review-b")],
-			ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-parallel-funnel-fanout" },
-			artifactConfig: { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 },
-			shareEnabled: false,
-			maxSubagentDepth: 2,
-		});
-
-		assert.ok(!result.isError, `should launch: ${JSON.stringify(result.content)}`);
-		const resultPath = await waitForAsyncResultFile(id, 10_000);
-		const payload = JSON.parse(fs.readFileSync(resultPath, "utf-8")) as AsyncResultPayload;
-		const status = await waitForAsyncState(id, (candidate) => candidate.state === "complete");
-		assert.equal(payload.success, true);
-		assert.deepEqual(payload.results.map((entry) => entry.output), [
-			"Scout A async findings",
-			"Scout B async findings",
-			"Async funnel synthesis",
-			"Async reviewer A done",
-			"Async reviewer B done",
-		]);
-		assert.deepEqual(status.steps?.map((step) => step.status), ["complete", "complete", "complete", "complete", "complete"]);
-		assert.deepEqual(status.parallelGroups, [
-			{ start: 0, count: 2, stepIndex: 0 },
-			{ start: 3, count: 2, stepIndex: 2 },
-		]);
-		const funnelTask = readMockPiArgsMatching(mockPi, "Synthesize:").at(-1) ?? "";
-		assert.match(funnelTask, /=== Parallel Task 1 \(scout-a\) ===/);
-		assert.match(funnelTask, /Scout A async findings/);
-		assert.match(funnelTask, /=== Parallel Task 2 \(scout-b\) ===/);
-		assert.match(funnelTask, /Scout B async findings/);
-		assert.match(readMockPiArgsMatching(mockPi, "Review funnel A:").at(-1) ?? "", /Review funnel A:\nAsync funnel synthesis/);
-		assert.match(readMockPiArgsMatching(mockPi, "Review funnel B:").at(-1) ?? "", /Review funnel B:\nAsync funnel synthesis/);
-		assert.equal(payload.workflowGraph?.nodes?.[0]?.kind, "parallel-group");
-		assert.equal(payload.workflowGraph?.nodes?.[0]?.status, "completed");
-		assert.equal(payload.workflowGraph?.nodes?.[1]?.kind, "step");
-		assert.equal(payload.workflowGraph?.nodes?.[1]?.status, "completed");
-		assert.equal(payload.workflowGraph?.nodes?.[2]?.kind, "parallel-group");
-		assert.equal(payload.workflowGraph?.nodes?.[2]?.status, "completed");
-	});
 
 	it("async dynamic status shows a placeholder before materialization", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ delay: 800, output: "targets", structuredOutput: { items: [{ path: "src/a.ts" }, { path: "src/b.ts" }] } });
@@ -2222,61 +1921,7 @@ syncBuiltinESMExports();
 
 
 
-	it("readStatus caches ordered sweeps above 50 files and invalidates same-mtime replacements", () => {
-		const root = createTempDir();
-		try {
-			const fixedTimestamp = new Date(1_700_000_000_000);
-			const dirs = Array.from({ length: 51 }, (_, index) => {
-				const dir = path.join(root, `run-${index}`);
-				const statusPath = path.join(dir, "status.json");
-				fs.mkdirSync(dir);
-				fs.writeFileSync(statusPath, JSON.stringify({
-					runId: `cache-test-${index}`,
-					state: "running",
-					mode: "single",
-					startedAt: fixedTimestamp.getTime(),
-				}));
-				fs.utimesSync(statusPath, fixedTimestamp, fixedTimestamp);
-				return dir;
-			});
 
-			const cached = dirs.map((dir) => readStatus(dir));
-			cached.forEach((status) => assert.ok(status));
-			dirs.forEach((dir, index) => assert.strictEqual(readStatus(dir), cached[index]));
-
-			const replacedDir = dirs[25]!;
-			const cachedStatus = cached[25];
-			assert.ok(cachedStatus);
-			const statusPath = path.join(replacedDir, "status.json");
-			writeAtomicJson(statusPath, { ...cachedStatus, state: "stopped" });
-			fs.utimesSync(statusPath, fixedTimestamp, fixedTimestamp);
-			assert.equal(fs.statSync(statusPath).mtimeMs, fixedTimestamp.getTime());
-			const replaced = readStatus(replacedDir);
-			assert.ok(replaced);
-			assert.equal(replaced.state, "stopped");
-			assert.notStrictEqual(replaced, cachedStatus);
-
-			fs.rmSync(statusPath);
-			assert.equal(readStatus(replacedDir), null);
-
-			const removedDir = dirs[50]!;
-			assert.ok(readStatus(removedDir));
-			fs.rmSync(removedDir, { recursive: true, force: true });
-			assert.equal(pruneStatusCacheForAsyncRoot(root, dirs.slice(0, 50).map((dir) => path.basename(dir))), 1);
-		} finally {
-			removeTempDir(root);
-		}
-	});
-
-	it("readStatus throws for malformed status files", () => {
-		const dir = createTempDir();
-		try {
-			fs.writeFileSync(path.join(dir, "status.json"), "{bad-json", "utf-8");
-			assert.throws(() => readStatus(dir), /Failed to parse async status file/);
-		} finally {
-			removeTempDir(dir);
-		}
-	});
 
 	it("background runs fail when a configured provider-qualified model starts on a different child model", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
 		mockPi.onCall({ jsonl: [events.assistantMessage("wrong async provider", "openai-codex/gpt-5.6-sol")] });

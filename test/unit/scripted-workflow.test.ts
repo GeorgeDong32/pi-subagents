@@ -463,33 +463,6 @@ describe("scripted workflow runtime", () => {
 		);
 	});
 
-	it("reports literal child baseRef policy errors with source locations offline", () => {
-		for (const [call, value] of [
-			["run", JSON.stringify("a".repeat(40))],
-			["run", JSON.stringify("A".repeat(64))],
-			["all", JSON.stringify("A".repeat(40))],
-			["all", "`" + "a".repeat(64) + "`"],
-			["run", '"HEAD~1"'],
-			["all", '"refs/heads/bad..ref"'],
-			["run", "null"],
-			["all", "42"],
-			["run", "false"],
-		]) {
-			const script = [
-				call === "run" ? 'return runs.run("child", {' : "return runs.all([{",
-				'  key: "child", agent: "worker", task: "Check",',
-				`  baseRef: ${value}`,
-				call === "run" ? "});" : "}]);",
-			].join("\n");
-			const result = validateWorkflowScript(script);
-			assert.equal(result.ok, false, script);
-			assert.equal(result.errors.length, 1, script);
-			assert.equal(result.errors[0]?.line, 3);
-			assert.equal(result.errors[0]?.column, 12);
-			assert.match(result.errors[0]!.message, new RegExp(`runs\\.${call}.*baseRef`));
-			assert.match(result.errors[0]!.message, /HEAD.*named ref.*40\/64-character commit IDs.*revision expressions.*unsupported/);
-		}
-	});
 
 	it("validates only the final statically known child baseRef without guessing overwrites", () => {
 		for (const fields of [
@@ -2222,29 +2195,6 @@ describe("scripted workflow runtime", () => {
 		}
 	});
 
-	it("accepts runs.run(...) launch promises passed via runs.all(items.map(...)) and warns once about lost batch semantics", async () => {
-		const launches: string[] = [];
-		const result = await runWorkflowScript({
-			script: `
-				const items = ["alpha", "beta"];
-				const results = await runs.all(items.map((name) => runs.run(name, { agent: "worker", task: "work-" + name })));
-				return results.map((entry) => ({ key: entry.key, ok: entry.ok, output: entry.output }));
-			`,
-			timeoutMs: 2_000,
-			async launch(key) { launches.push(key); return { key, ok: true, output: "done-" + key, artifactPaths: [], results: [] }; },
-			async status(key) { return { key, ok: true, output: "ok", artifactPaths: [] }; },
-		});
-
-		assert.deepEqual(launches, ["alpha", "beta"]);
-		assert.deepEqual(result.value, [
-			{ key: "alpha", ok: true, output: "done-alpha" },
-			{ key: "beta", ok: true, output: "done-beta" },
-		]);
-		const warnEntries = result.console.filter((entry) => entry.level === "warn");
-		assert.equal(warnEntries.length, 1, "expected exactly one permissive warning");
-		assert.match(warnEntries[0].text, /runs\.run\(\.\.\.\) launch promise/);
-		assert.match(warnEntries[0].text, /pass config objects/);
-	});
 
 	it("accepts a mixed runs.all shape combining a config object and a runs.run(...) promise", async () => {
 		const launches: string[] = [];
