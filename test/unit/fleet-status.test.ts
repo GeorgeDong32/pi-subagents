@@ -151,6 +151,40 @@ describe("below-editor subagent FleetView", () => {
 		} finally { fleet.dispose(); }
 	});
 
+	it("does not rebuild the render key within a running second, and still advances with it", () => {
+		const state = stateForTest();
+		state.asyncJobs.set("runner", {
+			asyncId: "runner", asyncDir: "/tmp/runner", mode: "single", status: "running", startedAt: 95_000, updatedAt: 100_000,
+			steps: [{ index: 0, agent: "worker", status: "running" }],
+		});
+		let widgetFactory: ((tui: unknown, theme: typeof theme) => { render(width: number): string[] }) | undefined;
+		const ctx = { hasUI: true, ui: {
+			setWidget(_key: string, content: typeof widgetFactory | undefined) { if (content) widgetFactory = content; },
+			onTerminalInput() { return () => {}; }, getEditorText() { return ""; }, theme,
+		} } as unknown as ExtensionContext;
+		const originalNow = Date.now;
+		try {
+			Date.now = () => 100_500;
+			const fleet = new SubagentFleetStatus(state, () => {}, { refreshMs: 60_000 });
+			try {
+				fleet.setContext(ctx);
+				widgetFactory!({ requestRender() {}, focusedComponent: Object.create(Editor.prototype) }, theme);
+				fleet.handleKey("\x1b[B");
+				const renderKey = () => (fleet as unknown as { getRenderKey(): string }).getRenderKey();
+				const first = renderKey();
+				assert.equal(renderKey(), first);
+				// Between ticks the key is a function of the collected entries, so an in-place edit is the only handle on a rebuild.
+				(fleet as unknown as { entries: Array<{ tokens: number }> }).entries[0]!.tokens = 123_456;
+				assert.equal(renderKey(), first, "the key is not rebuilt within the same second");
+				Date.now = () => 101_500;
+				const advanced = renderKey();
+				assert.notEqual(advanced, first, "the running second advances the key");
+				assert.equal(renderKey(), advanced);
+				assert.match(fleet.render(240, theme as unknown as ExtensionContext["ui"]["theme"]).join("\n"), /worker · running/);
+			} finally { fleet.dispose(); }
+		} finally { Date.now = originalNow; }
+	});
+
 	it("preserves unrelated native usage beside workflow child usage in the compact roster", () => {
 		const state = stateForTest();
 		const childUsage = { input: 119_000, output: 200, total: 119_200, window: 118_900 };

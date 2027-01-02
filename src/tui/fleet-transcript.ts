@@ -7,6 +7,18 @@ const TOOL_PREVIEW_LINES = 7;
 
 type Theme = ExtensionContext["ui"]["theme"];
 
+interface RenderedEvent {
+	width: number;
+	expandedTools: boolean;
+	theme: Theme;
+	markdownTheme: MarkdownTheme;
+	lines: string[];
+}
+
+// Keyed by event object: the incremental reader keeps parsed events' identity across reads, so an
+// unchanged event is rendered once per (width, expanded, theme) instead of on every refresh.
+const renderedEvents = new WeakMap<FleetTranscriptEvent, RenderedEvent>();
+
 function statusGlyph(event: Extract<FleetTranscriptEvent, { kind: "tool" }>, theme: Theme): string {
 	if (event.status === "running") return theme.fg("warning", "●");
 	if (event.status === "error") return theme.fg("error", "✗");
@@ -112,6 +124,66 @@ function renderWrapped(text: string, width: number): string[] {
 	return wrapTextWithAnsi(text, Math.max(1, width));
 }
 
+function renderEvent(event: FleetTranscriptEvent, width: number, theme: Theme, markdownTheme: MarkdownTheme, expandedTools: boolean): string[] {
+	const lines: string[] = [];
+	if (event.kind === "tool") {
+		if (expandedTools && (event.output || event.argsPayload || event.error)) {
+			lines.push(...renderExpandedTool(event, width, theme));
+			lines.push(railLine(theme.fg("dim", "  x to collapse"), width, theme));
+			return lines;
+		}
+		const title = theme.fg("toolTitle", theme.bold(event.name));
+		const args = event.args ? ` ${theme.fg("dim", event.args)}` : "";
+		const suffix = event.status === "running" ? theme.fg("warning", " running") : "";
+		lines.push(bounded(`${theme.fg("borderMuted", "├─")} ${statusGlyph(event, theme)} ${title}${args}${suffix}`, width));
+		if (event.output && event.status !== "error" && event.name === "bash") {
+			const outputLines = event.output.replace(/\s+$/, "").split(/\r?\n/);
+			const visible = outputLines.slice(-TOOL_PREVIEW_LINES);
+			const hidden = Math.max(0, outputLines.length - visible.length);
+			for (const outputLine of visible) {
+				for (const wrapped of renderWrapped(theme.fg("toolOutput", outputLine), Math.max(1, width - 4))) {
+					lines.push(railLine(`  ${wrapped}`, width, theme));
+				}
+			}
+			if (hidden > 0) lines.push(railLine(theme.fg("dim", `  … ${hidden} earlier lines · x to expand`), width, theme));
+			const duration = toolDuration(event);
+			lines.push(railLine(theme.fg("dim", `  Took${duration ? ` ${duration}` : ""}`), width, theme));
+		} else if (event.output && event.status !== "error") {
+			const summary = truncateToWidth(event.output.replace(/\s+/g, " ").trim(), Math.max(1, width - 18), "…");
+			if (summary) lines.push(railLine(theme.fg("dim", `  ${summary} · x to expand`), width, theme));
+		}
+		if (event.error) {
+			for (const errorLine of renderWrapped(event.error, Math.max(1, width - 4))) {
+				lines.push(railLine(theme.fg("error", `  ${errorLine}`), width, theme));
+			}
+		}
+		return lines;
+	}
+	if (event.kind === "notice") {
+		const color = event.tone === "error" ? "error" : event.tone === "warning" ? "warning" : "dim";
+		for (const noticeLine of renderWrapped(event.text, Math.max(1, width - 2))) {
+			lines.push(railLine(theme.fg(color, noticeLine), width, theme));
+		}
+		return lines;
+	}
+
+	const assistant = event.kind === "assistant";
+	const label = assistant ? "Assistant" : "Supervisor";
+	const marker = assistant ? theme.fg("accent", "◆") : theme.fg("warning", "◇");
+	const model = assistant && event.model ? theme.fg("dim", ` · ${event.model}`) : "";
+	lines.push(bounded(`${marker} ${theme.bold(label)}${model}`, width));
+	if (assistant) {
+		const rendered = new Markdown(event.text, 0, 0, markdownTheme).render(Math.max(1, width - 2));
+		for (const markdownLine of rendered) lines.push(railLine(markdownLine, width, theme));
+	} else {
+		for (const userLine of renderWrapped(event.text, Math.max(1, width - 2))) {
+			lines.push(railLine(userLine, width, theme));
+		}
+	}
+	lines.push(theme.fg("borderMuted", "│"));
+	return lines;
+}
+
 export function renderFleetTranscript(
 	transcript: FleetTranscript,
 	width: number,
@@ -128,63 +200,14 @@ export function renderFleetTranscript(
 		}
 	}
 
-	for (const rawEvent of transcript.events) {
-		const event = safeTranscriptEvent(rawEvent);
-		if (event.kind === "tool") {
-			if (options.expandedTools && (event.output || event.argsPayload || event.error)) {
-				lines.push(...renderExpandedTool(event, width, theme));
-				lines.push(railLine(theme.fg("dim", "  x to collapse"), width, theme));
-				continue;
-			}
-			const title = theme.fg("toolTitle", theme.bold(event.name));
-			const args = event.args ? ` ${theme.fg("dim", event.args)}` : "";
-			const suffix = event.status === "running" ? theme.fg("warning", " running") : "";
-			lines.push(bounded(`${theme.fg("borderMuted", "├─")} ${statusGlyph(event, theme)} ${title}${args}${suffix}`, width));
-			if (event.output && event.status !== "error" && event.name === "bash") {
-				const outputLines = event.output.replace(/\s+$/, "").split(/\r?\n/);
-				const visible = outputLines.slice(-TOOL_PREVIEW_LINES);
-				const hidden = Math.max(0, outputLines.length - visible.length);
-				for (const outputLine of visible) {
-					for (const wrapped of renderWrapped(theme.fg("toolOutput", outputLine), Math.max(1, width - 4))) {
-						lines.push(railLine(`  ${wrapped}`, width, theme));
-					}
-				}
-				if (hidden > 0) lines.push(railLine(theme.fg("dim", `  … ${hidden} earlier lines · x to expand`), width, theme));
-				const duration = toolDuration(event);
-				lines.push(railLine(theme.fg("dim", `  Took${duration ? ` ${duration}` : ""}`), width, theme));
-			} else if (event.output && event.status !== "error") {
-				const summary = truncateToWidth(event.output.replace(/\s+/g, " ").trim(), Math.max(1, width - 18), "…");
-				if (summary) lines.push(railLine(theme.fg("dim", `  ${summary} · x to expand`), width, theme));
-			}
-			if (event.error) {
-				for (const errorLine of renderWrapped(event.error, Math.max(1, width - 4))) {
-					lines.push(railLine(theme.fg("error", `  ${errorLine}`), width, theme));
-				}
-			}
-			continue;
+	const expandedTools = options.expandedTools === true;
+	for (const event of transcript.events) {
+		let rendered = renderedEvents.get(event);
+		if (!rendered || rendered.width !== width || rendered.expandedTools !== expandedTools || rendered.theme !== theme || rendered.markdownTheme !== markdownTheme) {
+			rendered = { width, expandedTools, theme, markdownTheme, lines: renderEvent(safeTranscriptEvent(event), width, theme, markdownTheme, expandedTools) };
+			renderedEvents.set(event, rendered);
 		}
-		if (event.kind === "notice") {
-			const color = event.tone === "error" ? "error" : event.tone === "warning" ? "warning" : "dim";
-			for (const noticeLine of renderWrapped(event.text, Math.max(1, width - 2))) {
-				lines.push(railLine(theme.fg(color, noticeLine), width, theme));
-			}
-			continue;
-		}
-
-		const assistant = event.kind === "assistant";
-		const label = assistant ? "Assistant" : "Supervisor";
-		const marker = assistant ? theme.fg("accent", "◆") : theme.fg("warning", "◇");
-		const model = assistant && event.model ? theme.fg("dim", ` · ${event.model}`) : "";
-		lines.push(bounded(`${marker} ${theme.bold(label)}${model}`, width));
-		if (assistant) {
-			const rendered = new Markdown(event.text, 0, 0, markdownTheme).render(Math.max(1, width - 2));
-			for (const markdownLine of rendered) lines.push(railLine(markdownLine, width, theme));
-		} else {
-			for (const userLine of renderWrapped(event.text, Math.max(1, width - 2))) {
-				lines.push(railLine(userLine, width, theme));
-			}
-		}
-		lines.push(theme.fg("borderMuted", "│"));
+		lines.push(...rendered.lines);
 	}
 
 	while (lines.length > 0 && visibleWidth(lines.at(-1) ?? "") === 1) lines.pop();

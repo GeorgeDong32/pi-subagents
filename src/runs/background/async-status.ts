@@ -12,7 +12,7 @@ import { formatRunFanoutBudget, getRunFanoutBudgetSnapshot, readRunFanoutBudgetD
 import { flatToLogicalStepIndex, normalizeParallelGroups } from "./parallel-groups.ts";
 import { contextModeLabel, summarizeContextModes, type ContextMode, type ContextSummary } from "../shared/context-mode.ts";
 import { reconcileAsyncRun, reconcileNestedAsyncDescendants } from "./stale-run-reconciler.ts";
-import { readProcessTerminal, sanitizeProcessTerminal } from "./process-terminal.ts";
+import { readProcessTerminal, processTerminalPath, sanitizeProcessTerminal } from "./process-terminal.ts";
 import { ACTIVE_RUN_INDEX_DIR, DEFAULT_STALE_TERMINAL_ACTIVE_MARKER_MS, activeRunMarkerAgeMs, isActiveAsyncState, readActiveRunIndex, releaseActiveRunIndex, updateActiveRunIndex } from "./active-run-index.ts";
 import { readRecentTerminalRunIndex, TERMINAL_RUN_INDEX_DIR } from "./terminal-run-index.ts";
 import { canScanAsyncRunPrefix } from "./run-id-query.ts";
@@ -304,6 +304,19 @@ function outputFileMtime(outputFile: string | undefined): number | undefined {
 		});
 	}
 }
+
+function processTerminalFingerprint(asyncDir: string): string {
+	try {
+		const stat = fs.statSync(processTerminalPath(asyncDir));
+		return `${stat.mtimeMs}:${stat.size}`;
+	} catch {
+		return "missing";
+	}
+}
+
+// readStatus hands back the same parsed object while status.json's stat is unchanged, so a pure read
+// can reuse a terminal run's summary until that object or its process-terminal sidecar changes.
+const terminalSummaries = new WeakMap<AsyncStatus, { asyncDir: string; proof: string; summary: AsyncRunSummary }>();
 
 function deriveAsyncActivityState(asyncDir: string, status: AsyncStatus): { activityState?: ActivityState; lastActivityAt?: number } {
 	if (status.state !== "running") return { activityState: status.activityState, lastActivityAt: status.lastActivityAt };
@@ -644,13 +657,21 @@ export function listAsyncRuns(asyncDirRoot: string, options: AsyncRunListOptions
 			}
 		}
 		let summary: AsyncRunSummary;
-		try {
-			summary = statusToSummary(asyncDir, status, nestedWarnings);
-		} catch (error) {
-			observeStatus?.(null);
-			if (!activeEntries.has(entry) || !isAsyncStatusIsolationError(asyncDir, error)) throw error;
-			isolateCorruptActiveRun(asyncDir, entry, error, options.now);
-			continue;
+		const cacheable = options.reconcile === false && !includeNested && !isActiveAsyncState(status.state);
+		const cached = cacheable ? terminalSummaries.get(status) : undefined;
+		const proof = cached && processTerminalFingerprint(asyncDir);
+		if (cached && cached.asyncDir === asyncDir && cached.proof === proof) {
+			summary = cached.summary;
+		} else {
+			try {
+				summary = statusToSummary(asyncDir, status, nestedWarnings);
+			} catch (error) {
+				observeStatus?.(null);
+				if (!activeEntries.has(entry) || !isAsyncStatusIsolationError(asyncDir, error)) throw error;
+				isolateCorruptActiveRun(asyncDir, entry, error, options.now);
+				continue;
+			}
+			if (cacheable) terminalSummaries.set(status, { asyncDir, proof: processTerminalFingerprint(asyncDir), summary });
 		}
 		runs.push(summary);
 		if (nestedRoute) reconciledRoutes.set(summary, nestedRoute);

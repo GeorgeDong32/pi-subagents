@@ -24,7 +24,7 @@ import { FLEET_STATUS_WIDGET_KEY } from "./fleet-status.ts";
 import { reportSessionWarning } from "../shared/session-warnings.ts";
 import { stepTaskSummary } from "./render.ts";
 import { renderFleetTranscript } from "./fleet-transcript.ts";
-import { readFleetTranscript, type FleetTranscript } from "../shared/fleet-transcript-reader.ts";
+import { FleetTranscriptReader, type FleetTranscript } from "../shared/fleet-transcript-reader.ts";
 import { runningTone } from "./running-tone.ts";
 import { childThinkingLevel, type ThinkingLevel } from "../shared/model-info.ts";
 import { handleInspectorAction } from "../inspectors/actions.ts";
@@ -843,6 +843,8 @@ export class SubagentFleetComponent implements Component, Focusable {
 	private stopConfirming = false;
 	private actionBusy = false;
 	private transcriptCache: FleetTranscriptCache | undefined;
+	// Tail state per (path, trust roots), owned here so a closed or finished run releases it.
+	private readonly transcriptReaders = new Map<string, FleetTranscriptReader>();
 	private disposed = false;
 	// Undefined until a TUI first focuses the overlay, so a fleet rendered outside one still draws.
 	private hasFocus: boolean | undefined;
@@ -904,6 +906,7 @@ export class SubagentFleetComponent implements Component, Focusable {
 	private refresh(): void {
 		const previousKey = this.snapshot.items[this.selected]?.key ?? this.selectedKey;
 		this.snapshot = collectFleetSnapshot(this.state, this.options);
+		this.pruneTranscriptReaders();
 		let preserved = previousKey ? this.snapshot.items.findIndex((item) => item.key === previousKey) : -1;
 		if (preserved < 0 && previousKey) {
 			const parentKey = visibleWorkflowParentKeyForForegroundKey(this.state, previousKey, this.snapshot.items);
@@ -1306,8 +1309,20 @@ export class SubagentFleetComponent implements Component, Focusable {
 		});
 	}
 
+	private pruneTranscriptReaders(): void {
+		if (this.transcriptReaders.size === 0) return;
+		const live = new Set<string>();
+		for (const item of this.snapshot.items) {
+			if (!isActionableAsyncState(item.state)) continue;
+			const target = transcriptTarget(item, this.state);
+			if (target) live.add(target.path);
+		}
+		for (const [key, reader] of this.transcriptReaders) if (!live.has(reader.path)) this.transcriptReaders.delete(key);
+	}
+
 	private renderedTranscript(target: { path: string; trustedRoots: string[]; trustedFiles?: string[]; trustedFileRoot?: string }, width: number): { transcript: FleetTranscript; body: string[] } {
-		const fingerprint = `${target.trustedRoots.join("\0")}|${target.trustedFiles?.join("\0") ?? ""}|${target.trustedFileRoot ?? ""}|${transcriptFingerprint(target.path)}`;
+		const trust = `${target.trustedRoots.join("\0")}|${target.trustedFiles?.join("\0") ?? ""}|${target.trustedFileRoot ?? ""}`;
+		const fingerprint = `${trust}|${transcriptFingerprint(target.path)}`;
 		if (this.transcriptCache
 			&& this.transcriptCache.path === target.path
 			&& this.transcriptCache.fingerprint === fingerprint
@@ -1315,11 +1330,17 @@ export class SubagentFleetComponent implements Component, Focusable {
 			&& this.transcriptCache.expandedTools === this.expandedTools) {
 			return { transcript: this.transcriptCache.transcript, body: [...this.transcriptCache.body] };
 		}
-		const transcript = readFleetTranscript(target.path, {
-			trustedRoots: target.trustedRoots,
-			...(target.trustedFiles ? { trustedFiles: target.trustedFiles } : {}),
-			...(target.trustedFileRoot ? { trustedFileRoot: target.trustedFileRoot } : {}),
-		});
+		const readerKey = `${target.path}\0${trust}`;
+		let reader = this.transcriptReaders.get(readerKey);
+		if (!reader) {
+			reader = new FleetTranscriptReader(target.path, {
+				trustedRoots: target.trustedRoots,
+				...(target.trustedFiles ? { trustedFiles: target.trustedFiles } : {}),
+				...(target.trustedFileRoot ? { trustedFileRoot: target.trustedFileRoot } : {}),
+			});
+			this.transcriptReaders.set(readerKey, reader);
+		}
+		const transcript = reader.read();
 		const body = transcript.events.length > 0
 			? renderFleetTranscript(transcript, width, this.theme, this.markdownTheme, { expandedTools: this.expandedTools })
 			: [];
@@ -1459,11 +1480,13 @@ export class SubagentFleetComponent implements Component, Focusable {
 	invalidate(): void {
 		this.renderedLayout = undefined;
 		this.transcriptCache = undefined;
+		this.transcriptReaders.clear();
 		this.refresh();
 	}
 
 	dispose(): void {
 		this.stopRefresh();
+		this.transcriptReaders.clear();
 	}
 }
 

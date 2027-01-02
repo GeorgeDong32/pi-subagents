@@ -888,6 +888,7 @@ export class SubagentFleetStatus {
 	private selectedKey = "main";
 	private inspectorOpen = false;
 	private lastRenderKey = "";
+	private renderKeyMemo: { entries: FleetStatusEntry[]; active: boolean; selected: string; inspectorOpen: boolean; buckets: number[]; key: string } | undefined;
 	private lastPaint: { width: number; theme: Theme } | undefined;
 	private prepaint: { key: string; width: number; theme: Theme; lines: string[] } | undefined;
 	private entries: FleetStatusEntry[] = [];
@@ -1297,7 +1298,13 @@ export class SubagentFleetStatus {
 
 	private getRenderKey(): string {
 		const now = Date.now();
-		return JSON.stringify({
+		const buckets = this.active ? this.entries.map((entry) => Math.round((now - entry.startedAt) / 1000)) : [];
+		const memo = this.renderKeyMemo;
+		if (memo && memo.entries === this.entries && memo.active === this.active && memo.selected === this.selectedKey && memo.inspectorOpen === this.inspectorOpen
+			&& memo.buckets.length === buckets.length && memo.buckets.every((bucket, index) => bucket === buckets[index])) {
+			return memo.key;
+		}
+		const key = JSON.stringify({
 			active: this.active,
 			selected: this.selectedKey,
 			inspectorOpen: this.inspectorOpen,
@@ -1359,6 +1366,10 @@ export class SubagentFleetStatus {
 				]
 				: [entry.key, entry.state, entry.external, entry.surface, entry.tokens, entry.projectPane?.refreshedAt, entry.projectPane?.summary]),
 		});
+		// Entries are recollected on every tick, so the key is rebuilt per tick and whenever a running
+		// second advances, never per frame in between.
+		this.renderKeyMemo = { entries: this.entries, active: this.active, selected: this.selectedKey, inspectorOpen: this.inspectorOpen, buckets, key };
+		return key;
 	}
 
 	private hasInlineSurface(): boolean {

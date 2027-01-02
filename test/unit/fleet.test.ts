@@ -556,6 +556,77 @@ describe("native subagent fleet", () => {
 		}
 	});
 
+	it("tails a running child's transcript incrementally and releases the tail state once the run is terminal", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-transcript-tail-"));
+		const first = { recordType: "message", role: "assistant", text: "First reply" };
+		const second = { recordType: "message", role: "assistant", text: "Second reply" };
+		try {
+			const asyncDir = writeAsyncRun(root, { id: "tailed", state: "running", transcript: [first] });
+			const component = new SubagentFleetComponent(
+				{ terminal: { rows: 32, columns: 160 }, requestRender() {} } as never,
+				theme as never,
+				stateForTest(),
+				() => {},
+				{ asyncDirRoot: root, resultsDir: path.join(root, "results"), refreshMs: 60_000, markdownTheme },
+			);
+			try {
+				const detail = () => component.render(160).map((line) => line.split("│").slice(2).join("│")).join("\n");
+				const internals = component as unknown as { transcriptReaders: Map<string, unknown>; refresh(): void };
+				assert.match(detail(), /First reply/);
+				assert.equal(internals.transcriptReaders.size, 1);
+				fs.appendFileSync(path.join(asyncDir, "transcript-0.jsonl"), `${JSON.stringify(second)}\n`, "utf-8");
+				assert.match(detail(), /Second reply/);
+				assert.equal(internals.transcriptReaders.size, 1);
+				writeAsyncRun(root, { id: "tailed", state: "complete", transcript: [first, second] });
+				internals.refresh();
+				assert.equal(internals.transcriptReaders.size, 0, "a terminal run releases its tail state");
+				assert.match(detail(), /Second reply/);
+			} finally {
+				component.dispose();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("reuses a terminal run's parsed summary until its status file or process proof changes", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-terminal-cache-"));
+		const options = { asyncDirRoot: root, resultsDir: path.join(root, "results") };
+		const snapshotRun = (runId: string) => {
+			const item = collectFleetSnapshot(stateForTest(), options).items.find((candidate) => candidate.runId === runId);
+			assert.ok(item?.kind === "async", `${runId} is listed`);
+			return item.run;
+		};
+		try {
+			const asyncDir = writeAsyncRun(root, { id: "settled", state: "complete", lastUpdate: 10 });
+			const proofPath = path.join(asyncDir, "process-terminal.json");
+			const proof = { version: 1, runId: "settled", runnerProcessInstanceId: "runner-1", state: "not-started" };
+			fs.writeFileSync(proofPath, JSON.stringify(proof), "utf-8");
+			const first = snapshotRun("settled");
+			assert.equal(first.processTerminal?.state, "not-started");
+			assert.equal(snapshotRun("settled"), first, "an unchanged terminal run is not parsed again");
+
+			// The process proof can change without status.json; it is part of what the summary shows.
+			fs.writeFileSync(proofPath, JSON.stringify({ ...proof, state: "unknown", reason: "observer-unavailable" }), "utf-8");
+			fs.utimesSync(proofPath, 5_000, 5_000);
+			const reproved = snapshotRun("settled");
+			assert.notEqual(reproved, first);
+			assert.equal(reproved.processTerminal?.state, "unknown");
+			assert.equal(snapshotRun("settled"), reproved);
+
+			// A rewritten status.json is picked up on the next snapshot, as is a new run directory.
+			writeAsyncRun(root, { id: "settled", state: "failed", lastUpdate: 11 });
+			fs.utimesSync(path.join(asyncDir, "status.json"), 6_000, 6_000);
+			const rewritten = snapshotRun("settled");
+			assert.equal(rewritten.state, "failed");
+			assert.notEqual(rewritten, reproved);
+			writeAsyncRun(root, { id: "fresh", state: "complete", lastUpdate: 12 });
+			assert.equal(snapshotRun("fresh").state, "complete");
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("shows async model and thinking metadata in the structured header", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-fleet-model-thinking-"));
 		try {
