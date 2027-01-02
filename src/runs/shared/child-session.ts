@@ -479,6 +479,61 @@ function isUnknownRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const UI_ONLY_AMBIENT_EXTENSION_PACKAGES = new Set([
+	"@georgedong32/pi-claude-code-tui",
+	"pi-rex-inspector",
+]);
+
+function readOwningPackageName(extensionPath: string): string | undefined {
+	let target = extensionPath;
+	try {
+		target = fs.realpathSync(extensionPath);
+	} catch {
+		// Unresolvable path: fall back to the raw location.
+	}
+	let dir = path.dirname(target);
+	for (let depth = 0; depth < 3; depth += 1) {
+		const pkgPath = path.join(dir, "package.json");
+		try {
+			if (fs.existsSync(pkgPath)) {
+				const parsed: unknown = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+				return isUnknownRecord(parsed) && typeof parsed.name === "string" ? parsed.name : undefined;
+			}
+		} catch {
+			return undefined;
+		}
+		const parent = path.dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return undefined;
+}
+
+/** True for ambient extensions that only render interactive UI and have no headless child role. */
+export function isUiOnlyAmbientExtension(extensionPath: string): boolean {
+	if (extensionPath.startsWith("builtin:")) return false;
+	const name = readOwningPackageName(extensionPath);
+	return name !== undefined && UI_ONLY_AMBIENT_EXTENSION_PACKAGES.has(name);
+}
+
+async function resolveHeadlessAmbientExtensionPaths(
+	pi: PiCodingAgentModule,
+	cwd: string,
+	agentDir: string,
+	settingsManager: ReturnType<PiCodingAgentModule["SettingsManager"]["create"]>,
+): Promise<string[] | undefined> {
+	if (typeof pi.DefaultPackageManager !== "function") return undefined;
+	try {
+		const packageManager = new pi.DefaultPackageManager({ cwd, agentDir, settingsManager });
+		const resolved = await packageManager.resolve();
+		const enabled = resolved.extensions.filter((entry) => entry.enabled).map((entry) => entry.path);
+		const filtered = enabled.filter((entry) => !isUiOnlyAmbientExtension(entry));
+		return filtered.length === enabled.length ? undefined : filtered;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Default factory: detached/background sessions retain the existing shared
  * runtime; each parent-bound foreground launch gets an isolated runtime.
@@ -569,27 +624,8 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const isRequiredSource = (extensionPath: string) => requiredPaths.size > 0 && requiredExtensionIdentity(
 				resolvedExtensionPaths.get(extensionPath) ?? extensionPath.replace(PI_UNICODE_SPACES, " "),
 			) !== undefined;
-			const loader = new pi.DefaultResourceLoader({
-				cwd: launch.cwd,
-				agentDir,
-				settingsManager,
-				noExtensions: !launch.ambientExtensions,
-				noSkills: launch.noSkills,
-				// Pi merges skills from extensions' resources_discover without checking noSkills.
-				skillsOverride: launch.noSkills ? (base) => ({ ...base, skills: [] }) : undefined,
-				noPromptTemplates: true,
-				noThemes: true,
-				noContextFiles: launch.noContextFiles,
-				additionalExtensionPaths: builtinMcp ? [...launch.extensionPaths, "builtin:mcp"] : launch.extensionPaths,
-				extensionFactories: [...launch.hooks, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
-					api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as ToolDefinition));
-					api.registerTool(commands.tool());
-				} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : [])],
-				extensionsOverride: (result) => orderChildPromptHooks(prioritizeChildCommandRuntime(result)),
-				...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
-				// An empty list stops Pi from filling the slot with the operator's APPEND_SYSTEM.md (#2960).
-				appendSystemPrompt: launch.appendSystemPrompt !== undefined ? [launch.appendSystemPrompt] : [],
-			});
+			const explicitExtensionPaths = builtinMcp ? [...launch.extensionPaths, "builtin:mcp"] : launch.extensionPaths;
+			let loader: InstanceType<PiCodingAgentModule["DefaultResourceLoader"]> | undefined;
 			// pi's own hosts emit `session_shutdown` before disposing a session so the
 			// extensions loaded into it (ambient extensions included) release their
 			// watchers, servers, and timers. Do the same, then dispose.
@@ -612,6 +648,32 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			};
 			let inheritedProviders = new Set<string>();
 			const openSession = async () => {
+				const filteredAmbientExtensionPaths = launch.ambientExtensions
+					? await resolveHeadlessAmbientExtensionPaths(pi, launch.cwd, agentDir, settingsManager)
+					: undefined;
+				loader = new pi.DefaultResourceLoader({
+					cwd: launch.cwd,
+					agentDir,
+					settingsManager,
+					noExtensions: !launch.ambientExtensions || filteredAmbientExtensionPaths !== undefined,
+					noSkills: launch.noSkills,
+					// Pi merges skills from extensions' resources_discover without checking noSkills.
+					skillsOverride: launch.noSkills ? (base) => ({ ...base, skills: [] }) : undefined,
+					noPromptTemplates: true,
+					noThemes: true,
+					noContextFiles: launch.noContextFiles,
+					additionalExtensionPaths: filteredAmbientExtensionPaths !== undefined
+						? [...explicitExtensionPaths, ...filteredAmbientExtensionPaths]
+						: explicitExtensionPaths,
+					extensionFactories: [...launch.hooks, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
+						api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as ToolDefinition));
+						api.registerTool(commands.tool());
+					} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : [])],
+					extensionsOverride: (result) => orderChildPromptHooks(prioritizeChildCommandRuntime(result)),
+					...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
+					// An empty list stops Pi from filling the slot with the operator's APPEND_SYSTEM.md (#2960).
+					appendSystemPrompt: launch.appendSystemPrompt !== undefined ? [launch.appendSystemPrompt] : [],
+				});
 				if (!resetExtensionCacheOnReload(loader) && (launch.ambientExtensions || launch.extensionPaths.length)) launch.onExtensionError?.({ extensionPath: "<loader>", event: "load", error: new Error("pi's extension cache reset is unavailable; extensions loaded into this child share module state with other sessions in this process.") });
 				await loader.reload();
 				if (requiredPaths.size > 0) for (const extension of loader.getExtensions().extensions) resolvedExtensionPaths.set(extension.path, extension.resolvedPath);
@@ -711,7 +773,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				if (disposedSinceStart()) cancel.abort();
 				const ready = (async () => {
 					try {
-						await builtinMcp.waitForTools(signal, () => loader.getExtensions().errors.find(({ path }) => path === "builtin:mcp")?.error);
+						await builtinMcp.waitForTools(signal, () => loader?.getExtensions().errors.find(({ path }) => path === "builtin:mcp")?.error);
 						if (disposedSinceStart()) throw new Error("The child session factory was disposed while the child waited for its MCP tools.");
 						if (signal.aborted) throw new Error("The child launch was cancelled while waiting for its MCP tools.");
 						const missing = missingBuiltinMcpTools(session, builtinMcpTools.map(({ name }) => name));
